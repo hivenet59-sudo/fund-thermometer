@@ -36,6 +36,7 @@ def main():
         Key="index.html",
         ContentType="text/html; charset=utf-8",
         ContentDisposition="inline",
+        CacheControl="no-cache",
     )
     print("已上传 dashboard.html -> cos://%s/index.html (%s)" % (bucket, region))
 
