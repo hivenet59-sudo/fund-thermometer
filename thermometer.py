@@ -603,20 +603,24 @@ def push_wechat(cfg, text, today):
             channel = "pushplus"
     if not token or channel == "none":
         return "未配置推送 token，跳过微信推送（设置 GitHub Secret PUSH_TOKEN 或编辑 config.json 的 push.token）"
+    tokens = [t.strip() for t in token.split(",") if t.strip()]
     title = "指数温度 · %s" % today
-    try:
-        if channel == "pushplus":
-            r = requests.post("http://www.pushplus.plus/send",
-                              json={"token": token, "title": title, "content": text, "template": "txt"},
-                              timeout=25)
-        elif channel == "serverchan":
-            r = requests.post("https://sctapi.ftqq.com/%s.send" % token,
-                              data={"title": title, "desp": text}, timeout=25)
-        else:
-            return "未知推送渠道：%s" % channel
-        return "推送返回：%s" % json.dumps(r.json(), ensure_ascii=False)[:200]
-    except Exception as e:
-        return "推送失败：%r" % e
+    results = []
+    for t in tokens:
+        try:
+            if channel == "pushplus":
+                r = requests.post("http://www.pushplus.plus/send",
+                                  json={"token": t, "title": title, "content": text, "template": "txt"},
+                                  timeout=25)
+            elif channel == "serverchan":
+                r = requests.post("https://sctapi.ftqq.com/%s.send" % t,
+                                  data={"title": title, "desp": text}, timeout=25)
+            else:
+                return "未知推送渠道：%s" % channel
+            results.append(json.dumps(r.json(), ensure_ascii=False)[:80])
+        except Exception as e:
+            results.append("失败:%r" % e)
+    return "已推送 %d 人：%s" % (len(tokens), " | ".join(results))
 
 
 def main():
