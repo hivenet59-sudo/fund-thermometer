@@ -167,13 +167,13 @@ def build_rows(cfg, valuation, closes_map):
         monthly = idx.get("monthly", 0) or 0
         invest = int(round(monthly * mult)) if mult > 0 else 0
         if mult > 1:
-            action = "加大定投"
+            action = "可以加一点"
         elif mult > 0:
             action = "正常定投"
         elif level == "偏高":
-            action = "停止买入，继续持有"
+            action = "先停一停"
         else:
-            action = "分批止盈，先卖 1/3"
+            action = "先停一停，分批卖"
 
         yeild = it.get("yeild")
         yeild_pct = round(yeild * 100, 2) if yeild else None
@@ -306,15 +306,14 @@ def build_temp_cards(rows):
             cards.append('<div class="card gray"><div class="name">%s</div><div class="note">%s</div></div>'
                          % (r["name"], r.get("note", "")))
             continue
-        amt = "定投 %d 元" % r["invest"] if r["invest"] > 0 else "暂停买入"
         extra = ('<div class="meta">股息率 %.2f%%</div>' % r["yield"]) if r["yield"] is not None else ""
         cards.append(
             '<div class="card %s"><div class="name">%s</div>'
             '<div class="level">%s</div>'
-            '<div class="action">%s · %s</div>'
+            '<div class="action">%s</div>'
             '<div class="meta">%s %.1f%%</div>'
             '<div class="meta">%s %s</div>%s</div>'
-            % (r["color"], r["name"], r["level"], r["action"], amt,
+            % (r["color"], r["name"], r["level"], r["action"],
                r["metric_label"], r["pct"], r["fund"], r["fund_name"], extra))
     return "\n".join(cards)
 
@@ -327,7 +326,6 @@ def build_rank_cards(ranked):
             metric_parts.append("股息率 %.2f%%" % r["yield"])
         if r["roe"] is not None:
             metric_parts.append("ROE %.1f%%" % r["roe"])
-        amt = "建议定投 %d 元" % r["invest"] if r["invest"] > 0 else "建议暂停买入"
         cards.append(
             '<div class="rank-card %s">'
             '<div class="rank-badge">%d</div>'
@@ -340,7 +338,7 @@ def build_rank_cards(ranked):
             '</div>'
             % (r["color"], r["rank"], r["name"], float(r["score"]),
                r["fund"], r["fund_name"], r["level"],
-               " · ".join(metric_parts), amt, r["reason"]))
+               " · ".join(metric_parts), r["action"], r["reason"]))
     return "\n".join(cards)
 
 
@@ -582,9 +580,8 @@ def build_text(rows, ranked, today):
     if ranked:
         lines.append("今日性价比排名：")
         for r in ranked:
-            amt = "%d 元" % r["invest"] if r["invest"] > 0 else "暂停"
-            lines.append("%d. %s %s（%s %.1f%%）→ 定投 %s" % (
-                r["rank"], r["name"], r["level"], r["metric_label"], r["pct"], amt))
+            lines.append("%d. %s %s（%s %.1f%%）→ %s" % (
+                r["rank"], r["name"], r["level"], r["metric_label"], r["pct"], r["action"]))
     else:
         for r in rows:
             lines.append("%s：%s" % (r["name"], r.get("note", "")))
