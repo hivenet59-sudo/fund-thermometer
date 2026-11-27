@@ -32,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(HERE, "config.json")
 DATA_PATH = os.path.join(HERE, "data.json")
 HTML_PATH = os.path.join(HERE, "dashboard.html")
+HISTORY_PATH = os.path.join(HERE, "history.json")
 
 DANJUAN_URL = "https://danjuanfunds.com/djapi/index_eva/dj"
 TENCENT_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={param},qfq"
@@ -54,6 +55,21 @@ RISK_WARNING = "风险提示：本工具只做估值信息展示与定投纪律�
 def load_config():
     with io.open(CONFIG_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def load_history():
+    if os.path.exists(HISTORY_PATH):
+        try:
+            with io.open(HISTORY_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"snapshots": []}
+
+
+def save_history(hist):
+    with io.open(HISTORY_PATH, "w", encoding="utf-8") as f:
+        json.dump(hist, f, ensure_ascii=False, indent=2)
 
 
 def fetch_valuation():
@@ -424,6 +440,29 @@ def build_stock_cards(stocks):
     return "\n".join(cards)
 
 
+def build_history_html(hist):
+    snaps = hist.get("snapshots", [])[-5:]
+    if len(snaps) < 2:
+        return '<p class="hint">历史快照还只有一天，多跑几天后这里会显示每日对比。</p>'
+    names = [r["name"] for r in snaps[-1]["rows"]]
+    color_map = {"低估": "green", "合理": "yellow", "偏高": "red", "高估": "red"}
+    head = '<tr><th>指数</th>' + "".join('<th>%s</th>' % s["date"][5:] for s in snaps) + '</tr>'
+    body = []
+    for name in names:
+        cells = []
+        for s in snaps:
+            r = next((x for x in s["rows"] if x["name"] == name), None)
+            if r:
+                c = color_map.get(r["level"], "")
+                cells.append('<td class="%s">%.1f%%<br><span>%s</span></td>' % (c, r["pct"], r["level"]))
+            else:
+                cells.append('<td>-</td>')
+        body.append('<tr><th>%s</th>%s</tr>' % (name, "".join(cells)))
+    return ('<table class="hist-table">%s%s</table>'
+            '<p class="hint">数字是估值分位，颜色是档位。相邻两天对比，能看出数值是平稳还是跳动。</p>'
+            % (head, "".join(body)))
+
+
 def build_guide_html():
     return """<div class="guide-card">
   <h2>① 怎么买（第一次操作）</h2>
@@ -453,12 +492,13 @@ def build_guide_html():
 </div>"""
 
 
-def build_html(rows, ranked, cfg, closes_map, stocks, today, weekday):
+def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday):
     temp = build_temp_cards(rows)
     rank = build_rank_cards(ranked)
     sim = build_sim_cards(cfg, ranked, closes_map)
     guide = build_guide_html()
     stocks_html = build_stock_cards(stocks)
+    hist_html = build_history_html(hist)
     html = """<!doctype html>
 <html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -521,6 +561,13 @@ def build_html(rows, ranked, cfg, closes_map, stocks, today, weekday):
   .stock-card.green{border-color:#2e7d32;background:#e8f5e9;}
   .stock-card.yellow{border-color:#f9a825;background:#fff8e1;}
   .stock-card.red{border-color:#c62828;background:#ffebee;}
+  .hist-table { width:100%; border-collapse:collapse; background:#fff; border-radius:12px; overflow:hidden; }
+  .hist-table th, .hist-table td { padding:10px 8px; text-align:center; border:1px solid #eee; font-size:15px; }
+  .hist-table th { background:#f5f6f8; font-weight:700; }
+  .hist-table td span { font-size:12px; color:#888; }
+  .hist-table td.green { background:#e8f5e9; }
+  .hist-table td.yellow { background:#fff8e1; }
+  .hist-table td.red { background:#ffebee; }
   .note { font-size:16px; color:#777; }
   .hint { font-size:14px; color:#999; margin:14px 0; }
   .warn { margin-top:24px; font-size:14px; color:#999; text-align:center; line-height:1.6; }
@@ -534,6 +581,7 @@ def build_html(rows, ranked, cfg, closes_map, stocks, today, weekday):
     <button class="tab" onclick="show('sim',this)">③ 定投模拟</button>
     <button class="tab" onclick="show('guide',this)">④ 怎么用</button>
     <button class="tab" onclick="show('stocks',this)">⑤ 美股个股</button>
+    <button class="tab" onclick="show('hist',this)">⑥ 走势对比</button>
   </div>
   <section id="temp" class="panel active"><div class="cards">__TEMP__</div></section>
   <section id="rank" class="panel">
@@ -552,6 +600,7 @@ def build_html(rows, ranked, cfg, closes_map, stocks, today, weekday):
     <p class="hint">美股龙头股行情观察（价格分位越低越便宜）。仅作观察，不构成买卖建议。</p>
     <div class="stock-cards">__STOCKS__</div>
   </section>
+  <section id="hist" class="panel">__HIST__</section>
   <p class="warn">__WARN__</p>
 <script>
 function show(id, btn){
@@ -571,6 +620,7 @@ function show(id, btn){
             .replace("__SIM__", sim)
             .replace("__GUIDE__", guide)
             .replace("__STOCKS__", stocks_html)
+            .replace("__HIST__", hist_html)
             .replace("__WARN__", RISK_WARNING))
     return html
 
@@ -659,8 +709,16 @@ def main():
     today = now.strftime("%Y-%m-%d")
     weekday = "星期" + "一二三四五六日"[now.weekday()]
 
+    hist = load_history()
+    today_snap = {"date": today, "rows": [{"name": r["name"], "metric_label": r["metric_label"], "pct": r["pct"], "level": r["level"]} for r in ranked]}
+    snaps = [s for s in hist.get("snapshots", []) if s.get("date") != today]
+    snaps.append(today_snap)
+    snaps.sort(key=lambda s: s["date"])
+    hist["snapshots"] = snaps
+    save_history(hist)
+
     text = build_text(rows, ranked, today)
-    html = build_html(rows, ranked, cfg, closes_map, stocks, today, weekday)
+    html = build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday)
 
     with io.open(DATA_PATH, "w", encoding="utf-8") as f:
         json.dump({"date": today, "rows": rows, "ranked": ranked}, f, ensure_ascii=False, indent=2)

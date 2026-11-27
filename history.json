@@ -1,0 +1,51 @@
+{
+  "snapshots": [
+    {
+      "date": "2026-11-27",
+      "rows": [
+        {
+          "name": "纳指100",
+          "metric_label": "PE分位",
+          "pct": 10.0,
+          "level": "低估"
+        },
+        {
+          "name": "标普500",
+          "metric_label": "PE分位",
+          "pct": 20.7,
+          "level": "低估"
+        },
+        {
+          "name": "中证1000",
+          "metric_label": "PE分位",
+          "pct": 33.3,
+          "level": "合理"
+        },
+        {
+          "name": "上证红利",
+          "metric_label": "PB分位",
+          "pct": 69.4,
+          "level": "合理"
+        },
+        {
+          "name": "中证500",
+          "metric_label": "PE分位",
+          "pct": 56.9,
+          "level": "合理"
+        },
+        {
+          "name": "沪深300",
+          "metric_label": "PE分位",
+          "pct": 70.1,
+          "level": "偏高"
+        },
+        {
+          "name": "黄金",
+          "metric_label": "价格分位",
+          "pct": 86.8,
+          "level": "高估"
+        }
+      ]
+    }
+  ]
+}
