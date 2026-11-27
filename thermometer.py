@@ -46,6 +46,13 @@ HEADERS = {
 LOW_THRESHOLD = 0.30
 HIGH_THRESHOLD = 0.70
 SELL_THRESHOLD = 0.85  # 高于此分位开始分批止盈
+BUFFER = 0.05  # 缓冲带：±5 个百分位内保持上次档位，避免临界值附近来回跳
+LEVELS = {
+    "低估": ("低估", 1.5, "green"),
+    "合理": ("合理", 1.0, "yellow"),
+    "偏高": ("偏高", 0.0, "red"),
+    "高估": ("高估", 0.0, "red"),
+}
 SIM_YEARS = [5, 10]
 BANK_RATE = 0.02  # 银行存款对比年化 2%
 
@@ -118,14 +125,25 @@ def price_percentile(closes, years=10):
     return sum(1 for c in hist if c <= cur) / len(hist)
 
 
-def classify(pct):
+def classify(pct, prev=None):
     if pct <= LOW_THRESHOLD:
-        return "低估", 1.5, "green"
-    if pct <= HIGH_THRESHOLD:
-        return "合理", 1.0, "yellow"
-    if pct <= SELL_THRESHOLD:
-        return "偏高", 0.0, "red"
-    return "高估", 0.0, "red"
+        level = "低估"
+    elif pct <= HIGH_THRESHOLD:
+        level = "合理"
+    elif pct <= SELL_THRESHOLD:
+        level = "偏高"
+    else:
+        level = "高估"
+    if prev:
+        lo, hi = {
+            "低估": (0.0, LOW_THRESHOLD + BUFFER),
+            "合理": (LOW_THRESHOLD - BUFFER, HIGH_THRESHOLD + BUFFER),
+            "偏高": (HIGH_THRESHOLD - BUFFER, SELL_THRESHOLD + BUFFER),
+            "高估": (SELL_THRESHOLD - BUFFER, 1.0),
+        }.get(prev, (None, None))
+        if lo is not None and lo <= pct <= hi:
+            level = prev
+    return LEVELS[level]
 
 
 def fmt_money(v):
@@ -156,7 +174,7 @@ def make_reason(r):
     return "；".join(reasons)
 
 
-def build_rows(cfg, valuation, closes_map):
+def build_rows(cfg, valuation, closes_map, prev_levels=None):
     rows = []
     for idx in cfg["indices"]:
         metric = idx.get("metric", "pe")
@@ -179,7 +197,8 @@ def build_rows(cfg, valuation, closes_map):
             rows.append({"name": idx["name"], "found": True, "note": "无估值数据"})
             continue
 
-        level, mult, color = classify(pct)
+        prev = (prev_levels or {}).get(idx["name"])
+        level, mult, color = classify(pct, prev)
         monthly = idx.get("monthly", 0) or 0
         invest = int(round(monthly * mult)) if mult > 0 else 0
         if mult > 1:
@@ -674,6 +693,12 @@ def main():
     no_push = "--no-push" in sys.argv
     cfg = load_config()
 
+    hist = load_history()
+    prev_levels = {}
+    if hist.get("snapshots"):
+        for r in hist["snapshots"][-1]["rows"]:
+            prev_levels[r["name"]] = r["level"]
+
     try:
         valuation = fetch_valuation()
     except Exception as e:
@@ -691,7 +716,7 @@ def main():
             print("拉取 %s 历史行情失败：%r（跳过该基金模拟）" % (fund, e))
             closes_map[fund] = []
 
-    rows, ranked = build_rows(cfg, valuation, closes_map)
+    rows, ranked = build_rows(cfg, valuation, closes_map, prev_levels)
 
     stock_closes = {}
     for s in cfg.get("stocks", []):
@@ -709,7 +734,6 @@ def main():
     today = now.strftime("%Y-%m-%d")
     weekday = "星期" + "一二三四五六日"[now.weekday()]
 
-    hist = load_history()
     today_snap = {"date": today, "rows": [{"name": r["name"], "metric_label": r["metric_label"], "pct": r["pct"], "level": r["level"]} for r in ranked]}
     snaps = [s for s in hist.get("snapshots", []) if s.get("date") != today]
     snaps.append(today_snap)
