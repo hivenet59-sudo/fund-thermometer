@@ -28,12 +28,15 @@ def main():
     client = CosS3Client(config)
 
     with open("dashboard.html", "rb") as fp:
-        client.put_object(
-            Bucket=bucket,
-            Body=fp,
-            Key="index.html",
-            ContentType="text/html; charset=utf-8",
-        )
+        data = fp.read()
+
+    client.put_object(
+        Bucket=bucket,
+        Body=data,
+        Key="index.html",
+        ContentType="text/html; charset=utf-8",
+        ContentDisposition="inline",
+    )
     print("已上传 dashboard.html -> cos://%s/index.html (%s)" % (bucket, region))
 
 
