@@ -1,0 +1,521 @@
+# -*- coding: utf-8 -*-
+"""
+老人基金「温度计 · 排名 · 定投模拟」
+
+三个页签：
+  ① 今日温度 —— 每个指数红黄绿三档 + 该定投多少
+  ② 基金排名 —— 详细数据（PE/PB/分位/股息率/ROE）+ 吸引力评分 + 一句话「为什么」
+  ③ 定投模拟 —— 过去 5 年 / 10 年每月定投这只基金，会变成多少钱（回测）
+
+数据源：
+  估值分位：蛋卷基金公开接口 danjuanfunds.com
+  历史行情：腾讯行情接口 web.ifzq.gtimg.cn（前复权 ETF 月线）
+
+用法：
+    python thermometer.py            # 拉数据、生成看板、按 config 推送微信
+    python thermometer.py --no-push
+"""
+import io
+import json
+import os
+import sys
+from datetime import datetime, timedelta
+
+import requests
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(HERE, "config.json")
+DATA_PATH = os.path.join(HERE, "data.json")
+HTML_PATH = os.path.join(HERE, "dashboard.html")
+
+DANJUAN_URL = "https://danjuanfunds.com/djapi/index_eva/dj"
+TENCENT_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={param},qfq"
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/120 Safari/537.36",
+    "Accept": "application/json,text/plain,*/*",
+}
+
+LOW_THRESHOLD = 0.30
+HIGH_THRESHOLD = 0.70
+SIM_YEARS = [5, 10]
+BANK_RATE = 0.02  # 银行存款对比年化 2%
+
+RISK_WARNING = "风险提示：本工具只做估值信息展示与定投纪律提醒，不构成投资建议；历史回测不代表未来收益，实际以基金为准。"
+
+
+def load_config():
+    with io.open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def fetch_valuation():
+    r = requests.get(DANJUAN_URL, headers=HEADERS, timeout=25)
+    r.raise_for_status()
+    return {it.get("index_code"): it for it in r.json()["data"]["items"]}
+
+
+def fetch_hist_close(fund_code):
+    """腾讯前复权月线 -> [(日期, 收盘价), ...] 升序（月线够定投回测用，单次可取全历史）"""
+    market = "sh" if fund_code.startswith("5") else "sz"
+    sym = market + fund_code
+    url = TENCENT_KLINE.format(param="%s,month,,,800" % sym)
+    r = requests.get(url, headers=HEADERS, timeout=25)
+    j = r.json()
+    data = j.get("data") or {}
+    if not isinstance(data, dict):
+        return []
+    sym_data = data.get(sym) or {}
+    if not isinstance(sym_data, dict):
+        return []
+    rows = sym_data.get("qfqmonth") or sym_data.get("month") or []
+    out = []
+    for row in rows:
+        # 腾讯格式：[日期, 开, 收, 高, 低, 量]
+        out.append((row[0], float(row[2])))
+    out.sort()
+    return out
+
+
+def classify(pct):
+    if pct <= LOW_THRESHOLD:
+        return "低估", 1.5, "green"
+    if pct <= HIGH_THRESHOLD:
+        return "合理", 1.0, "yellow"
+    return "高估", 0.0, "red"
+
+
+def fmt_money(v):
+    v = float(v)
+    if abs(v) >= 10000:
+        return "%.1f万" % (v / 10000)
+    return str(int(round(v)))
+
+
+def make_reason(r):
+    reasons = []
+    pct = r["pct"]
+    ml = r["metric_label"]
+    if r["level"] == "低估":
+        reasons.append("估值便宜：%s 仅 %.1f%%，比历史上约 %.0f%% 的时间都低，是买入窗口" % (ml, pct, 100 - pct))
+    elif r["level"] == "合理":
+        reasons.append("估值适中：%s %.1f%%，不贵也不便宜，可正常定投" % (ml, pct))
+    else:
+        reasons.append("估值偏贵：%s %.1f%%，现在买不划算，先等等" % (ml, pct))
+    y = r.get("yield")
+    if y is not None and y >= 4.0:
+        reasons.append("股息率 %.2f%%，分红稳定，适合养老收利息" % y)
+    elif y is not None and y >= 3.0:
+        reasons.append("股息率 %.2f%%，有一定分红" % y)
+    return "；".join(reasons)
+
+
+def build_rows(cfg, valuation):
+    rows = []
+    for idx in cfg["indices"]:
+        it = valuation.get(idx["code"])
+        if it is None:
+            rows.append({"name": idx["name"], "found": False,
+                         "note": "接口里没有这个指数（代码 %s）" % idx["code"]})
+            continue
+        metric = idx.get("metric", "pe")
+        if metric == "pb":
+            pct = it.get("pb_percentile"); val = it.get("pb"); ml = "PB分位"
+        else:
+            pct = it.get("pe_percentile"); val = it.get("pe"); ml = "PE分位"
+        if pct is None:
+            rows.append({"name": idx["name"], "found": True, "note": "无估值数据"})
+            continue
+
+        level, mult, color = classify(pct)
+        monthly = idx.get("monthly", 0) or 0
+        invest = int(round(monthly * mult)) if mult > 0 else 0
+        action = "加大定投" if mult > 1 else ("正常定投" if mult > 0 else "停止买入，可分批止盈")
+
+        yeild = it.get("yeild")
+        yeild_pct = round(yeild * 100, 2) if yeild else None
+        roe = it.get("roe")
+        roe_pct = round(roe * 100, 1) if isinstance(roe, (int, float)) and roe else None
+
+        # 吸引力评分 = 便宜程度(75%) + 股息率(25%)，0~100
+        cheap = 1 - pct
+        div = min(yeild / 0.05, 1.0) if yeild else 0.0
+        score = int(round((cheap * 0.75 + div * 0.25) * 100))
+
+        r = {
+            "name": idx["name"], "found": True,
+            "code": idx["code"], "fund": idx.get("fund", ""),
+            "fund_name": idx.get("fund_name", ""),
+            "level": level, "color": color,
+            "pct": round(pct * 100, 1), "metric_label": ml,
+            "pe": round(it.get("pe"), 2) if isinstance(it.get("pe"), (int, float)) else None,
+            "pb": round(it.get("pb"), 2) if isinstance(it.get("pb"), (int, float)) else None,
+            "pe_pct": round(it.get("pe_percentile") * 100, 1) if it.get("pe_percentile") is not None else None,
+            "pb_pct": round(it.get("pb_percentile") * 100, 1) if it.get("pb_percentile") is not None else None,
+            "yield": yeild_pct, "roe": roe_pct,
+            "score": score, "action": action, "invest": invest,
+        }
+        r["reason"] = make_reason(r)
+        rows.append(r)
+
+    ranked = [r for r in rows if r.get("found")]
+    ranked.sort(key=lambda x: -x["score"])
+    for i, r in enumerate(ranked, 1):
+        r["rank"] = i
+    return rows, ranked
+
+
+def simulate_dca(closes, monthly, years):
+    """每月定投 monthly 元，回测最近 years 年"""
+    if not closes or monthly <= 0:
+        return None
+    end_date = closes[-1][0]
+    start_dt = datetime.strptime(end_date, "%Y-%m-%d") - timedelta(days=365 * years)
+    start_s = start_dt.strftime("%Y-%m-%d")
+    hist = [(d, c) for d, c in closes if d >= start_s]
+    if len(hist) < 3:
+        return None
+
+    months = {}
+    for d, c in hist:
+        months.setdefault(d[:7], (d, c))  # 每月第一个交易日
+
+    total_invested = 0.0
+    shares = 0.0
+    points = []
+    for ym in sorted(months):
+        d, c = months[ym]
+        shares += monthly / c
+        total_invested += monthly
+        points.append((d, total_invested, shares * c))
+
+    last_close = closes[-1][1]
+    final_value = shares * last_close
+    points.append((end_date, total_invested, final_value))
+
+    n_months = len(months)
+    actual_years = n_months / 12.0
+    profit = final_value - total_invested
+    ret = profit / total_invested if total_invested else 0.0
+    ann = ((final_value / total_invested) ** (1 / actual_years) - 1) if total_invested and actual_years > 0 else 0.0
+    bank = bank_benchmark(monthly, n_months, BANK_RATE)
+
+    return {
+        "years": years, "actual_years": round(actual_years, 1), "n_months": n_months,
+        "total_invested": round(total_invested), "final_value": round(final_value),
+        "profit": round(profit), "ret": ret, "ann": ann, "bank": bank,
+        "points": points, "start_date": hist[0][0], "end_date": end_date,
+    }
+
+
+def bank_benchmark(monthly, n_months, annual_rate):
+    total = 0.0
+    for m in range(n_months, 0, -1):
+        total += monthly * ((1 + annual_rate) ** (m / 12.0))
+    return round(total)
+
+
+def chart_svg(points, color):
+    if not points or len(points) < 2:
+        return ""
+    w, h = 640, 240
+    L, R, T, B = 74, 16, 18, 40
+    n = len(points)
+    vals = [p[1] for p in points] + [p[2] for p in points]
+    vmin, vmax = min(vals), max(vals)
+    span = (vmax - vmin) or 1.0
+
+    def X(i):
+        return L + (w - L - R) * i / (n - 1)
+
+    def Y(v):
+        return T + (h - T - B) * (1 - (v - vmin) / span)
+
+    inv = " ".join("%.1f,%.1f" % (X(i), Y(p[1])) for i, p in enumerate(points))
+    val = " ".join("%.1f,%.1f" % (X(i), Y(p[2])) for i, p in enumerate(points))
+
+    y_max = T + 4
+    svg = (
+        '<svg viewBox="0 0 %d %d" xmlns="http://www.w3.org/2000/svg" '
+        'style="width:100%%;height:auto;background:#fff;border-radius:10px">'
+        '<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#e0e0e0" stroke-width="1"/>'
+        '<polyline points="%s" fill="none" stroke="#9e9e9e" stroke-width="2" stroke-dasharray="4,3"/>'
+        '<polyline points="%s" fill="none" stroke="%s" stroke-width="3"/>'
+        '<text x="%d" y="%d" fill="#666" font-size="12">投入 %s</text>'
+        '<text x="%d" y="%d" fill="%s" font-size="13" font-weight="700">市值 %s</text>'
+        '<text x="%d" y="%d" fill="#999" font-size="11">%s</text>'
+        '<text x="%d" y="%d" fill="#999" font-size="11" text-anchor="end">%s</text>'
+        '</svg>'
+    ) % (w, h,
+         L, h - B, w - R, h - B,
+         inv, val, color,
+         L, y_max, fmt_money(points[-1][1]),
+         L, y_max + 16, color, fmt_money(points[-1][2]),
+         L, h - 8, points[0][0],
+         w - R, h - 8, points[-1][0])
+    return svg
+
+
+def build_temp_cards(rows):
+    cards = []
+    for r in rows:
+        if not r.get("found"):
+            cards.append('<div class="card gray"><div class="name">%s</div><div class="note">%s</div></div>'
+                         % (r["name"], r.get("note", "")))
+            continue
+        amt = "定投 %d 元" % r["invest"] if r["invest"] > 0 else "暂停买入"
+        extra = ('<div class="meta">股息率 %.2f%%</div>' % r["yield"]) if r["yield"] is not None else ""
+        cards.append(
+            '<div class="card %s"><div class="name">%s</div>'
+            '<div class="level">%s</div>'
+            '<div class="action">%s · %s</div>'
+            '<div class="meta">%s %.1f%%</div>'
+            '<div class="meta">%s %s</div>%s</div>'
+            % (r["color"], r["name"], r["level"], r["action"], amt,
+               r["metric_label"], r["pct"], r["fund"], r["fund_name"], extra))
+    return "\n".join(cards)
+
+
+def build_rank_cards(ranked):
+    cards = []
+    for r in ranked:
+        metric_parts = ["%s %.1f%%" % (r["metric_label"], r["pct"])]
+        if r["yield"] is not None:
+            metric_parts.append("股息率 %.2f%%" % r["yield"])
+        if r["roe"] is not None:
+            metric_parts.append("ROE %.1f%%" % r["roe"])
+        amt = "建议定投 %d 元" % r["invest"] if r["invest"] > 0 else "建议暂停买入"
+        cards.append(
+            '<div class="rank-card %s">'
+            '<div class="rank-badge">%d</div>'
+            '<div class="rank-head"><span class="name">%s</span>'
+            '<span class="score">%.0f 分</span></div>'
+            '<div class="rank-sub">%s %s · %s</div>'
+            '<div class="rank-metrics">%s</div>'
+            '<div class="rank-action">%s</div>'
+            '<div class="rank-why">为什么：%s</div>'
+            '</div>'
+            % (r["color"], r["rank"], r["name"], float(r["score"]),
+               r["fund"], r["fund_name"], r["level"],
+               " · ".join(metric_parts), amt, r["reason"]))
+    return "\n".join(cards)
+
+
+def build_sim_cards(cfg, ranked, closes_map):
+    cards = []
+    for r in ranked:
+        fund = r["fund"]
+        closes = closes_map.get(fund, [])
+        if not closes:
+            cards.append('<div class="sim-card"><div class="name">%s</div>'
+                         '<div class="note">无历史行情数据，无法模拟</div></div>' % r["name"])
+            continue
+        monthly = next((i.get("monthly", 0) for i in cfg["indices"] if i.get("fund") == fund), 0)
+        sims = {y: simulate_dca(closes, monthly, y) for y in SIM_YEARS}
+
+        stat_rows = []
+        for y in SIM_YEARS:
+            s = sims[y]
+            if not s:
+                stat_rows.append('<div class="sim-stat">%d年：数据不足</div>' % y)
+                continue
+            sign = "+" if s["profit"] >= 0 else ""
+            stat_rows.append(
+                '<div class="sim-stat"><b>%d年</b>：每月投 %d 元 → 投入 %s，现在 %s，'
+                '%s%s（%+.1f%%），年化 %+.1f%%</div>'
+                % (y, monthly, fmt_money(s["total_invested"]), fmt_money(s["final_value"]),
+                   sign, fmt_money(s["profit"]), s["ret"] * 100, s["ann"] * 100))
+
+        s10 = sims[10]
+        color = "#2e7d32" if (s10 and s10["profit"] >= 0) else "#c62828"
+        chart = chart_svg(s10["points"], color) if s10 else ""
+        bank_line = ""
+        if s10:
+            bank_line = ('<div class="sim-bank">同期存银行（年化2%%）约 %s</div>' % fmt_money(s10["bank"]))
+
+        cards.append(
+            '<div class="sim-card"><div class="name">%s %s</div>'
+            '<div class="sim-stats">%s</div>%s%s</div>'
+            % (r["name"], r["fund"], "\n".join(stat_rows), chart, bank_line))
+    return "\n".join(cards)
+
+
+def build_html(rows, ranked, cfg, closes_map, today, weekday):
+    temp = build_temp_cards(rows)
+    rank = build_rank_cards(ranked)
+    sim = build_sim_cards(cfg, ranked, closes_map)
+    html = """<!doctype html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>指数温度 · 排名 · 定投模拟</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Microsoft YaHei","PingFang SC",sans-serif; background:#f5f6f8;
+         color:#1a1a1a; padding: 20px; max-width: 920px; margin: 0 auto; }
+  h1 { font-size: 28px; text-align:center; margin-bottom: 4px; }
+  .sub { text-align:center; color:#888; font-size:15px; margin-bottom: 16px; }
+  .tabs { display:flex; gap:10px; margin-bottom: 18px; }
+  .tab { flex:1; font-size:22px; font-weight:700; padding:14px 6px; border:2px solid #ccc;
+         background:#fff; border-radius:12px; cursor:pointer; color:#555; }
+  .tab.active { background:#1565c0; color:#fff; border-color:#1565c0; }
+  .panel { display:none; }
+  .panel.active { display:block; }
+  .cards { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:640px){ .cards{grid-template-columns:1fr;} }
+  .card { border-radius:16px; padding:20px 18px; border:2px solid #ccc; background:#fff; }
+  .card .name { font-size:22px; font-weight:700; margin-bottom:8px; }
+  .card .level { font-size:32px; font-weight:900; margin-bottom:6px; }
+  .card .action { font-size:20px; font-weight:700; margin-bottom:8px; }
+  .card .meta { font-size:15px; color:#555; margin-top:3px; }
+  .card .note { font-size:17px; color:#777; }
+  .card.green{background:#e8f5e9;border-color:#2e7d32;} .card.green .level{color:#1b5e20;}
+  .card.yellow{background:#fff8e1;border-color:#f9a825;} .card.yellow .level{color:#8a6100;}
+  .card.red{background:#ffebee;border-color:#c62828;} .card.red .level{color:#b71c1c;}
+  .card.gray{background:#fafafa;border-color:#ddd;}
+
+  .rank-card { position:relative; border-radius:16px; padding:20px 20px 20px 66px;
+               border:2px solid #ccc; background:#fff; margin-bottom:14px; }
+  .rank-badge { position:absolute; left:14px; top:16px; width:38px; height:38px; border-radius:50%;
+                background:#1565c0; color:#fff; font-size:20px; font-weight:900;
+                display:flex; align-items:center; justify-content:center; }
+  .rank-head { display:flex; align-items:center; gap:12px; margin-bottom:6px; }
+  .rank-head .name { font-size:24px; font-weight:700; }
+  .rank-head .score { font-size:24px; font-weight:900; color:#1565c0; margin-left:auto; }
+  .rank-sub { font-size:16px; color:#666; margin-bottom:8px; }
+  .rank-metrics { font-size:17px; color:#333; margin-bottom:8px; }
+  .rank-action { font-size:20px; font-weight:700; margin-bottom:8px; }
+  .rank-why { font-size:16px; color:#555; background:#f5f5f5; border-radius:10px; padding:10px 12px; line-height:1.5; }
+  .rank-card.green{border-color:#2e7d32;} .rank-card.yellow{border-color:#f9a825;} .rank-card.red{border-color:#c62828;}
+
+  .sim-card { border-radius:16px; padding:20px; border:2px solid #e0e0e0; background:#fff; margin-bottom:18px; }
+  .sim-card .name { font-size:22px; font-weight:700; margin-bottom:10px; }
+  .sim-stat { font-size:16px; color:#333; margin-bottom:6px; line-height:1.5; }
+  .sim-bank { font-size:14px; color:#888; margin-top:6px; }
+  .note { font-size:16px; color:#777; }
+  .hint { font-size:14px; color:#999; margin:14px 0; }
+  .warn { margin-top:24px; font-size:14px; color:#999; text-align:center; line-height:1.6; }
+</style></head>
+<body>
+  <h1>📈 指数温度 · 排名 · 定投模拟</h1>
+  <div class="sub">__DATE__（__WEEKDAY__）</div>
+  <div class="tabs">
+    <button class="tab active" onclick="show('temp',this)">① 今日温度</button>
+    <button class="tab" onclick="show('rank',this)">② 基金排名</button>
+    <button class="tab" onclick="show('sim',this)">③ 定投模拟</button>
+  </div>
+  <section id="temp" class="panel active"><div class="cards">__TEMP__</div></section>
+  <section id="rank" class="panel">
+    <p class="hint">吸引力评分 = 便宜程度(75%) + 股息率(25%)，分数越高代表现在买入的性价比越高。</p>
+    __RANK__
+  </section>
+  <section id="sim" class="panel">
+    <p class="hint">回测：过去每月按建议金额定投这只 ETF（前复权），看会变成多少钱。历史不代表未来。</p>
+    __SIM__
+  </section>
+  <p class="warn">__WARN__</p>
+<script>
+function show(id, btn){
+  document.querySelectorAll('.panel').forEach(function(p){p.classList.remove('active');});
+  document.getElementById(id).classList.add('active');
+  document.querySelectorAll('.tab').forEach(function(t){t.classList.remove('active');});
+  btn.classList.add('active');
+}
+</script>
+</body></html>
+"""
+    html = (html
+            .replace("__DATE__", today)
+            .replace("__WEEKDAY__", weekday)
+            .replace("__TEMP__", temp)
+            .replace("__RANK__", rank)
+            .replace("__SIM__", sim)
+            .replace("__WARN__", RISK_WARNING))
+    return html
+
+
+def build_text(rows, ranked, today):
+    lines = ["【指数温度 %s】" % today]
+    if ranked:
+        lines.append("今日性价比排名：")
+        for r in ranked:
+            amt = "%d 元" % r["invest"] if r["invest"] > 0 else "暂停"
+            lines.append("%d. %s %s（%s %.1f%%）→ 定投 %s" % (
+                r["rank"], r["name"], r["level"], r["metric_label"], r["pct"], amt))
+    else:
+        for r in rows:
+            lines.append("%s：%s" % (r["name"], r.get("note", "")))
+    lines.append("")
+    lines.append(RISK_WARNING)
+    return "\n".join(lines)
+
+
+def push_wechat(cfg, text, today):
+    p = cfg.get("push") or {}
+    channel = p.get("channel", "none")
+    token = (p.get("token") or "").strip()
+    if not token or channel == "none":
+        return "未配置推送 token，跳过微信推送（编辑 config.json 的 push.token）"
+    title = "指数温度 · %s" % today
+    try:
+        if channel == "pushplus":
+            r = requests.post("http://www.pushplus.plus/send",
+                              json={"token": token, "title": title, "content": text, "template": "txt"},
+                              timeout=25)
+        elif channel == "serverchan":
+            r = requests.post("https://sctapi.ftqq.com/%s.send" % token,
+                              data={"title": title, "desp": text}, timeout=25)
+        else:
+            return "未知推送渠道：%s" % channel
+        return "推送返回：%s" % json.dumps(r.json(), ensure_ascii=False)[:200]
+    except Exception as e:
+        return "推送失败：%r" % e
+
+
+def main():
+    no_push = "--no-push" in sys.argv
+    cfg = load_config()
+
+    try:
+        valuation = fetch_valuation()
+        rows, ranked = build_rows(cfg, valuation)
+    except Exception as e:
+        print("拉取估值数据失败：%r" % e)
+        sys.exit(1)
+
+    closes_map = {}
+    for idx in cfg["indices"]:
+        fund = idx.get("fund")
+        if not fund:
+            continue
+        try:
+            closes_map[fund] = fetch_hist_close(fund)
+        except Exception as e:
+            print("拉取 %s 历史行情失败：%r（跳过该基金模拟）" % (fund, e))
+            closes_map[fund] = []
+
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    weekday = "星期" + "一二三四五六日"[now.weekday()]
+
+    text = build_text(rows, ranked, today)
+    html = build_html(rows, ranked, cfg, closes_map, today, weekday)
+
+    with io.open(DATA_PATH, "w", encoding="utf-8") as f:
+        json.dump({"date": today, "rows": rows, "ranked": ranked}, f, ensure_ascii=False, indent=2)
+    with io.open(HTML_PATH, "w", encoding="utf-8") as f:
+        f.write(html)
+
+    print(text)
+    print("\n看板已生成：%s" % HTML_PATH)
+    if not no_push:
+        print(push_wechat(cfg, text, today))
+
+
+if __name__ == "__main__":
+    main()

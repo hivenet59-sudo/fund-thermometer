@@ -1,0 +1,12 @@
+{
+  "indices": [
+    { "code": "SH000300", "name": "沪深300",  "metric": "pe", "fund": "510300", "fund_name": "沪深300ETF",  "monthly": 1000 },
+    { "code": "SH000905", "name": "中证500",  "metric": "pe", "fund": "510500", "fund_name": "中证500ETF",  "monthly": 1000 },
+    { "code": "SH000922", "name": "中证红利", "metric": "pb", "fund": "510880", "fund_name": "红利ETF",     "monthly": 1000 },
+    { "code": "SH000852", "name": "中证1000", "metric": "pe", "fund": "512100", "fund_name": "中证1000ETF", "monthly": 1000 }
+  ],
+  "push": {
+    "channel": "pushplus",
+    "token": ""
+  }
+}
