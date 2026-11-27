@@ -44,6 +44,7 @@ HEADERS = {
 
 LOW_THRESHOLD = 0.30
 HIGH_THRESHOLD = 0.70
+SELL_THRESHOLD = 0.85  # 高于此分位开始分批止盈
 SIM_YEARS = [5, 10]
 BANK_RATE = 0.02  # 银行存款对比年化 2%
 
@@ -83,11 +84,28 @@ def fetch_hist_close(fund_code):
     return out
 
 
+def price_percentile(closes, years=10):
+    """当前价格在近 N 年区间中的分位（0~1，越小越便宜）。用于黄金等没有 PE/PB 的品种。"""
+    if not closes:
+        return None
+    end_date = closes[-1][0]
+    start = (datetime.strptime(end_date, "%Y-%m-%d") - timedelta(days=365 * years)).strftime("%Y-%m-%d")
+    hist = [c for d, c in closes if d >= start]
+    if len(hist) < 30:
+        hist = [c for d, c in closes]
+    if not hist:
+        return None
+    cur = closes[-1][1]
+    return sum(1 for c in hist if c <= cur) / len(hist)
+
+
 def classify(pct):
     if pct <= LOW_THRESHOLD:
         return "低估", 1.5, "green"
     if pct <= HIGH_THRESHOLD:
         return "合理", 1.0, "yellow"
+    if pct <= SELL_THRESHOLD:
+        return "偏高", 0.0, "red"
     return "高估", 0.0, "red"
 
 
@@ -102,12 +120,15 @@ def make_reason(r):
     reasons = []
     pct = r["pct"]
     ml = r["metric_label"]
+    w = "价格" if r.get("metric") == "price" else "估值"
     if r["level"] == "低估":
-        reasons.append("估值便宜：%s 仅 %.1f%%，比历史上约 %.0f%% 的时间都低，是买入窗口" % (ml, pct, 100 - pct))
+        reasons.append("%s便宜：%s 仅 %.1f%%，比历史上约 %.0f%% 的时间都低，是买入窗口" % (w, ml, pct, 100 - pct))
     elif r["level"] == "合理":
-        reasons.append("估值适中：%s %.1f%%，不贵也不便宜，可正常定投" % (ml, pct))
+        reasons.append("%s适中：%s %.1f%%，不贵也不便宜，可正常定投" % (w, ml, pct))
+    elif r["level"] == "偏高":
+        reasons.append("%s偏贵：%s %.1f%%，停止买入，继续持有" % (w, ml, pct))
     else:
-        reasons.append("估值偏贵：%s %.1f%%，现在买不划算，先等等" % (ml, pct))
+        reasons.append("%s过高：%s %.1f%%，建议分批止盈，每次卖 1/3" % (w, ml, pct))
     y = r.get("yield")
     if y is not None and y >= 4.0:
         reasons.append("股息率 %.2f%%，分红稳定，适合养老收利息" % y)
@@ -116,19 +137,25 @@ def make_reason(r):
     return "；".join(reasons)
 
 
-def build_rows(cfg, valuation):
+def build_rows(cfg, valuation, closes_map):
     rows = []
     for idx in cfg["indices"]:
-        it = valuation.get(idx["code"])
-        if it is None:
-            rows.append({"name": idx["name"], "found": False,
-                         "note": "接口里没有这个指数（代码 %s）" % idx["code"]})
-            continue
         metric = idx.get("metric", "pe")
-        if metric == "pb":
-            pct = it.get("pb_percentile"); val = it.get("pb"); ml = "PB分位"
+        if metric == "price":
+            it = {}
         else:
-            pct = it.get("pe_percentile"); val = it.get("pe"); ml = "PE分位"
+            it = valuation.get(idx["code"])
+            if it is None:
+                rows.append({"name": idx["name"], "found": False,
+                             "note": "接口里没有这个指数（代码 %s）" % idx["code"]})
+                continue
+        if metric == "price":
+            pct = price_percentile(closes_map.get(idx.get("fund"), []))
+            ml = "价格分位"
+        elif metric == "pb":
+            pct = it.get("pb_percentile"); ml = "PB分位"
+        else:
+            pct = it.get("pe_percentile"); ml = "PE分位"
         if pct is None:
             rows.append({"name": idx["name"], "found": True, "note": "无估值数据"})
             continue
@@ -136,7 +163,14 @@ def build_rows(cfg, valuation):
         level, mult, color = classify(pct)
         monthly = idx.get("monthly", 0) or 0
         invest = int(round(monthly * mult)) if mult > 0 else 0
-        action = "加大定投" if mult > 1 else ("正常定投" if mult > 0 else "停止买入，可分批止盈")
+        if mult > 1:
+            action = "加大定投"
+        elif mult > 0:
+            action = "正常定投"
+        elif level == "偏高":
+            action = "停止买入，继续持有"
+        else:
+            action = "分批止盈，先卖 1/3"
 
         yeild = it.get("yeild")
         yeild_pct = round(yeild * 100, 2) if yeild else None
@@ -153,7 +187,7 @@ def build_rows(cfg, valuation):
             "code": idx["code"], "fund": idx.get("fund", ""),
             "fund_name": idx.get("fund_name", ""),
             "level": level, "color": color,
-            "pct": round(pct * 100, 1), "metric_label": ml,
+            "pct": round(pct * 100, 1), "metric_label": ml, "metric": metric,
             "pe": round(it.get("pe"), 2) if isinstance(it.get("pe"), (int, float)) else None,
             "pb": round(it.get("pb"), 2) if isinstance(it.get("pb"), (int, float)) else None,
             "pe_pct": round(it.get("pe_percentile") * 100, 1) if it.get("pe_percentile") is not None else None,
@@ -346,10 +380,40 @@ def build_sim_cards(cfg, ranked, closes_map):
     return "\n".join(cards)
 
 
+def build_guide_html():
+    return """<div class="guide-card">
+  <h2>① 怎么买（第一次操作）</h2>
+  <div class="guide-step">1. 手机打开 <b>支付宝</b>（或「天天基金」「微信理财通」），在搜索框搜基金名字。</div>
+  <div class="guide-step">2. 分别搜这四个词：<b>沪深300</b>、<b>中证500</b>、<b>红利</b>、<b>中证1000</b>。</div>
+  <div class="guide-step">3. 选「指数基金」或「ETF联接」，挑<b>规模大</b>（几十亿以上）、<b>管理费低</b>（每年低于 0.5%）的那只。</div>
+  <div class="guide-step">4. 点「<b>定投</b>」→ 设每月金额（照看板说的）→ 设每月固定扣款日 → 确认。</div>
+  <div class="guide-note">有股票账户的，也可直接买场内 ETF：510300（沪深300）、510500（中证500）、510880（红利）、512100（中证1000）。</div>
+</div>
+<div class="guide-card">
+  <h2>② 怎么卖（止盈规则）</h2>
+  <div class="guide-step">看板显示「<b>偏高</b>」（分位 70% 以上）：<b>停止买入</b>，继续持有，不用动。</div>
+  <div class="guide-step">看板显示「<b>高估</b>」（分位 85% 以上）：开始分批卖——<b>每次卖 1/3，隔一个月卖一次</b>，三次卖完。</div>
+  <div class="guide-step">卖掉的钱先放进<b>货币基金 / 债券基金</b>（保本），等它跌回低估再买回来。</div>
+</div>
+<div class="guide-card">
+  <h2>③ 投多少钱（仓位建议）</h2>
+  <div class="guide-step">只用<b>闲钱</b>（3~5 年用不上的钱），总投入别超过你可投资资产的 <b>30%</b>。</div>
+  <div class="guide-step">示例配比（可按自己情况调）：沪深300 <b>30%</b> + 红利 <b>25%</b> + 中证500 <b>15%</b> + 中证1000 <b>15%</b> + 黄金 <b>15%</b>。</div>
+  <div class="guide-step">黄金当作<b>保值</b>用，占小头（每月几百元）即可，别追高。</div>
+</div>
+<div class="guide-card">
+  <h2>④ 保本的钱（债券打底）</h2>
+  <div class="guide-step">把<b>至少一半</b>的钱放在保本的地方：<b>货币基金（余额宝/零钱通）</b>或<b>债券基金</b>。</div>
+  <div class="guide-step">股票、黄金这些有波动的钱，只拿「亏了也不影响生活」的闲钱来投。</div>
+  <div class="guide-step">这样最坏的情况：保本的钱不动，风险的钱就算跌了也不影响养老。</div>
+</div>"""
+
+
 def build_html(rows, ranked, cfg, closes_map, today, weekday):
     temp = build_temp_cards(rows)
     rank = build_rank_cards(ranked)
     sim = build_sim_cards(cfg, ranked, closes_map)
+    guide = build_guide_html()
     html = """<!doctype html>
 <html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -397,6 +461,10 @@ def build_html(rows, ranked, cfg, closes_map, today, weekday):
   .sim-card .name { font-size:22px; font-weight:700; margin-bottom:10px; }
   .sim-stat { font-size:16px; color:#333; margin-bottom:6px; line-height:1.5; }
   .sim-bank { font-size:14px; color:#888; margin-top:6px; }
+  .guide-card { border-radius:16px; padding:20px; border:2px solid #e0e0e0; background:#fff; margin-bottom:16px; }
+  .guide-card h2 { font-size:22px; font-weight:700; margin-bottom:12px; color:#1565c0; }
+  .guide-step { font-size:17px; color:#333; line-height:1.7; margin-bottom:8px; }
+  .guide-note { font-size:15px; color:#888; background:#f5f5f5; border-radius:8px; padding:10px 12px; margin-top:10px; line-height:1.5; }
   .note { font-size:16px; color:#777; }
   .hint { font-size:14px; color:#999; margin:14px 0; }
   .warn { margin-top:24px; font-size:14px; color:#999; text-align:center; line-height:1.6; }
@@ -408,6 +476,7 @@ def build_html(rows, ranked, cfg, closes_map, today, weekday):
     <button class="tab active" onclick="show('temp',this)">① 今日温度</button>
     <button class="tab" onclick="show('rank',this)">② 基金排名</button>
     <button class="tab" onclick="show('sim',this)">③ 定投模拟</button>
+    <button class="tab" onclick="show('guide',this)">④ 怎么用</button>
   </div>
   <section id="temp" class="panel active"><div class="cards">__TEMP__</div></section>
   <section id="rank" class="panel">
@@ -417,6 +486,10 @@ def build_html(rows, ranked, cfg, closes_map, today, weekday):
   <section id="sim" class="panel">
     <p class="hint">回测：过去每月按建议金额定投这只 ETF（前复权），看会变成多少钱。历史不代表未来。</p>
     __SIM__
+  </section>
+  <section id="guide" class="panel">
+    <p class="hint">大白话操作说明：怎么买、怎么卖、投多少钱。</p>
+    __GUIDE__
   </section>
   <p class="warn">__WARN__</p>
 <script>
@@ -435,6 +508,7 @@ function show(id, btn){
             .replace("__TEMP__", temp)
             .replace("__RANK__", rank)
             .replace("__SIM__", sim)
+            .replace("__GUIDE__", guide)
             .replace("__WARN__", RISK_WARNING))
     return html
 
@@ -483,7 +557,6 @@ def main():
 
     try:
         valuation = fetch_valuation()
-        rows, ranked = build_rows(cfg, valuation)
     except Exception as e:
         print("拉取估值数据失败：%r" % e)
         sys.exit(1)
@@ -498,6 +571,8 @@ def main():
         except Exception as e:
             print("拉取 %s 历史行情失败：%r（跳过该基金模拟）" % (fund, e))
             closes_map[fund] = []
+
+    rows, ranked = build_rows(cfg, valuation, closes_map)
 
     now = datetime.now()
     today = now.strftime("%Y-%m-%d")
