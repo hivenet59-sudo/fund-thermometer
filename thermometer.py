@@ -597,8 +597,12 @@ def push_wechat(cfg, text, today):
     p = cfg.get("push") or {}
     channel = p.get("channel", "none")
     token = (p.get("token") or "").strip()
+    if not token:
+        token = os.environ.get("PUSH_TOKEN", "").strip()
+        if token and channel == "none":
+            channel = "pushplus"
     if not token or channel == "none":
-        return "未配置推送 token，跳过微信推送（编辑 config.json 的 push.token）"
+        return "未配置推送 token，跳过微信推送（设置 GitHub Secret PUSH_TOKEN 或编辑 config.json 的 push.token）"
     title = "指数温度 · %s" % today
     try:
         if channel == "pushplus":
