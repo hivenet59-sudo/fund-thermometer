@@ -64,8 +64,11 @@ def fetch_valuation():
 
 def fetch_hist_close(fund_code):
     """腾讯前复权月线 -> [(日期, 收盘价), ...] 升序（月线够定投回测用，单次可取全历史）"""
-    market = "sh" if fund_code.startswith("5") else "sz"
-    sym = market + fund_code
+    if fund_code.startswith("us"):
+        sym = fund_code  # 美股个股符号，如 usAAPL.OQ
+    else:
+        market = "sh" if fund_code.startswith("5") else "sz"
+        sym = market + fund_code
     url = TENCENT_KLINE.format(param="%s,month,,,800" % sym)
     r = requests.get(url, headers=HEADERS, timeout=25)
     j = r.json()
@@ -380,6 +383,49 @@ def build_sim_cards(cfg, ranked, closes_map):
     return "\n".join(cards)
 
 
+def build_stock_rows(cfg, closes_map):
+    rows = []
+    for s in cfg.get("stocks", []):
+        closes = closes_map.get(s["symbol"], [])
+        if not closes:
+            rows.append({"name": s["name"], "ticker": s.get("ticker", ""), "found": False})
+            continue
+        pct = price_percentile(closes)
+        if pct is None:
+            rows.append({"name": s["name"], "ticker": s.get("ticker", ""), "found": False})
+            continue
+        cur = closes[-1][1]
+        last_date = closes[-1][0]
+        y1 = (datetime.strptime(last_date, "%Y-%m-%d") - timedelta(days=365)).strftime("%Y-%m-%d")
+        past = [c for d, c in closes if d <= y1]
+        chg = (cur - past[-1]) / past[-1] * 100 if past else None
+        m1 = (datetime.strptime(last_date, "%Y-%m-%d") - timedelta(days=30)).strftime("%Y-%m-%d")
+        past_m = [c for d, c in closes if d <= m1]
+        chg_m = (cur - past_m[-1]) / past_m[-1] * 100 if past_m else None
+        color = "green" if pct <= LOW_THRESHOLD else ("yellow" if pct <= HIGH_THRESHOLD else "red")
+        rows.append({"name": s["name"], "ticker": s.get("ticker", ""), "found": True,
+                     "price": cur, "pct": round(pct * 100, 1), "color": color,
+                     "chg": chg, "chg_m": chg_m})
+    return rows
+
+
+def build_stock_cards(stocks):
+    cards = []
+    for s in stocks:
+        if not s.get("found"):
+            cards.append('<div class="stock-card"><div class="name">%s</div><div class="note">无行情数据</div></div>' % s["name"])
+            continue
+        chg_str = ("近1年 %+.1f%%" % s["chg"]) if s["chg"] is not None else ""
+        chgm_str = ("近1月 %+.1f%%" % s["chg_m"]) if s["chg_m"] is not None else ""
+        cards.append(
+            '<div class="stock-card %s"><div class="name">%s <span class="ticker">%s</span></div>'
+            '<div class="price">$%.2f</div>'
+            '<div class="pct">价格分位 %.1f%%</div>'
+            '<div class="chg">%s　%s</div></div>'
+            % (s["color"], s["name"], s["ticker"], s["price"], s["pct"], chg_str, chgm_str))
+    return "\n".join(cards)
+
+
 def build_guide_html():
     return """<div class="guide-card">
   <h2>① 怎么买（第一次操作）</h2>
@@ -409,11 +455,12 @@ def build_guide_html():
 </div>"""
 
 
-def build_html(rows, ranked, cfg, closes_map, today, weekday):
+def build_html(rows, ranked, cfg, closes_map, stocks, today, weekday):
     temp = build_temp_cards(rows)
     rank = build_rank_cards(ranked)
     sim = build_sim_cards(cfg, ranked, closes_map)
     guide = build_guide_html()
+    stocks_html = build_stock_cards(stocks)
     html = """<!doctype html>
 <html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -465,6 +512,17 @@ def build_html(rows, ranked, cfg, closes_map, today, weekday):
   .guide-card h2 { font-size:22px; font-weight:700; margin-bottom:12px; color:#1565c0; }
   .guide-step { font-size:17px; color:#333; line-height:1.7; margin-bottom:8px; }
   .guide-note { font-size:15px; color:#888; background:#f5f5f5; border-radius:8px; padding:10px 12px; margin-top:10px; line-height:1.5; }
+  .stock-cards { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  @media (max-width:640px){ .stock-cards{grid-template-columns:1fr;} }
+  .stock-card { border-radius:14px; padding:16px; border:2px solid #e0e0e0; background:#fff; }
+  .stock-card .name { font-size:20px; font-weight:700; }
+  .stock-card .ticker { font-size:15px; color:#999; font-weight:400; }
+  .stock-card .price { font-size:28px; font-weight:900; margin:6px 0 2px; }
+  .stock-card .pct { font-size:16px; color:#555; }
+  .stock-card .chg { font-size:15px; color:#777; margin-top:4px; }
+  .stock-card.green{border-color:#2e7d32;background:#e8f5e9;}
+  .stock-card.yellow{border-color:#f9a825;background:#fff8e1;}
+  .stock-card.red{border-color:#c62828;background:#ffebee;}
   .note { font-size:16px; color:#777; }
   .hint { font-size:14px; color:#999; margin:14px 0; }
   .warn { margin-top:24px; font-size:14px; color:#999; text-align:center; line-height:1.6; }
@@ -477,6 +535,7 @@ def build_html(rows, ranked, cfg, closes_map, today, weekday):
     <button class="tab" onclick="show('rank',this)">② 基金排名</button>
     <button class="tab" onclick="show('sim',this)">③ 定投模拟</button>
     <button class="tab" onclick="show('guide',this)">④ 怎么用</button>
+    <button class="tab" onclick="show('stocks',this)">⑤ 美股个股</button>
   </div>
   <section id="temp" class="panel active"><div class="cards">__TEMP__</div></section>
   <section id="rank" class="panel">
@@ -490,6 +549,10 @@ def build_html(rows, ranked, cfg, closes_map, today, weekday):
   <section id="guide" class="panel">
     <p class="hint">大白话操作说明：怎么买、怎么卖、投多少钱。</p>
     __GUIDE__
+  </section>
+  <section id="stocks" class="panel">
+    <p class="hint">美股龙头股行情观察（价格分位越低越便宜）。仅作观察，不构成买卖建议。</p>
+    <div class="stock-cards">__STOCKS__</div>
   </section>
   <p class="warn">__WARN__</p>
 <script>
@@ -509,6 +572,7 @@ function show(id, btn){
             .replace("__RANK__", rank)
             .replace("__SIM__", sim)
             .replace("__GUIDE__", guide)
+            .replace("__STOCKS__", stocks_html)
             .replace("__WARN__", RISK_WARNING))
     return html
 
@@ -574,12 +638,24 @@ def main():
 
     rows, ranked = build_rows(cfg, valuation, closes_map)
 
+    stock_closes = {}
+    for s in cfg.get("stocks", []):
+        sym = s.get("symbol")
+        if not sym:
+            continue
+        try:
+            stock_closes[sym] = fetch_hist_close(sym)
+        except Exception as e:
+            print("拉取 %s 行情失败：%r" % (sym, e))
+            stock_closes[sym] = []
+    stocks = build_stock_rows(cfg, stock_closes)
+
     now = datetime.now()
     today = now.strftime("%Y-%m-%d")
     weekday = "星期" + "一二三四五六日"[now.weekday()]
 
     text = build_text(rows, ranked, today)
-    html = build_html(rows, ranked, cfg, closes_map, today, weekday)
+    html = build_html(rows, ranked, cfg, closes_map, stocks, today, weekday)
 
     with io.open(DATA_PATH, "w", encoding="utf-8") as f:
         json.dump({"date": today, "rows": rows, "ranked": ranked}, f, ensure_ascii=False, indent=2)

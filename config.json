@@ -4,7 +4,18 @@
     { "code": "SH000905", "name": "中证500",  "metric": "pe", "fund": "510500", "fund_name": "中证500ETF",  "monthly": 1000 },
     { "code": "SH000015", "name": "上证红利", "metric": "pb", "fund": "510880", "fund_name": "红利ETF",     "monthly": 1000 },
     { "code": "SH000852", "name": "中证1000", "metric": "pe", "fund": "512100", "fund_name": "中证1000ETF", "monthly": 1000 },
-    { "code": "GOLD", "name": "黄金", "metric": "price", "fund": "518880", "fund_name": "黄金ETF", "monthly": 500 }
+    { "code": "GOLD", "name": "黄金", "metric": "price", "fund": "518880", "fund_name": "黄金ETF", "monthly": 500 },
+    { "code": "NDX", "name": "纳指100", "metric": "pe", "fund": "513100", "fund_name": "纳指ETF", "monthly": 1000 },
+    { "code": "SP500", "name": "标普500", "metric": "pe", "fund": "513500", "fund_name": "标普500ETF", "monthly": 1000 }
+  ],
+  "stocks": [
+    { "symbol": "usAAPL.OQ", "name": "苹果", "ticker": "AAPL" },
+    { "symbol": "usMSFT.OQ", "name": "微软", "ticker": "MSFT" },
+    { "symbol": "usNVDA.OQ", "name": "英伟达", "ticker": "NVDA" },
+    { "symbol": "usTSLA.OQ", "name": "特斯拉", "ticker": "TSLA" },
+    { "symbol": "usGOOGL.OQ", "name": "谷歌", "ticker": "GOOGL" },
+    { "symbol": "usAMZN.OQ", "name": "亚马逊", "ticker": "AMZN" },
+    { "symbol": "usMETA.OQ", "name": "Meta", "ticker": "META" }
   ],
   "push": {
     "channel": "pushplus",
