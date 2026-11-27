@@ -131,7 +131,7 @@ def make_reason(r):
     elif r["level"] == "偏高":
         reasons.append("%s偏贵：%s %.1f%%，停止买入，继续持有" % (w, ml, pct))
     else:
-        reasons.append("%s过高：%s %.1f%%，建议分批止盈，每次卖 1/3" % (w, ml, pct))
+        reasons.append("%s过高：%s %.1f%%，建议分3次卖，每月卖1次" % (w, ml, pct))
     y = r.get("yield")
     if y is not None and y >= 4.0:
         reasons.append("股息率 %.2f%%，分红稳定，适合养老收利息" % y)
@@ -173,7 +173,7 @@ def build_rows(cfg, valuation, closes_map):
         elif level == "偏高":
             action = "先停一停"
         else:
-            action = "先停一停，分批卖"
+            action = "先停一停，分3次卖（每月1次）"
 
         yeild = it.get("yeild")
         yeild_pct = round(yeild * 100, 2) if yeild else None
