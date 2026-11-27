@@ -60,6 +60,13 @@
   .stock-card.green{border-color:#2e7d32;background:#e8f5e9;}
   .stock-card.yellow{border-color:#f9a825;background:#fff8e1;}
   .stock-card.red{border-color:#c62828;background:#ffebee;}
+  .hist-table { width:100%; border-collapse:collapse; background:#fff; border-radius:12px; overflow:hidden; }
+  .hist-table th, .hist-table td { padding:10px 8px; text-align:center; border:1px solid #eee; font-size:15px; }
+  .hist-table th { background:#f5f6f8; font-weight:700; }
+  .hist-table td span { font-size:12px; color:#888; }
+  .hist-table td.green { background:#e8f5e9; }
+  .hist-table td.yellow { background:#fff8e1; }
+  .hist-table td.red { background:#ffebee; }
   .note { font-size:16px; color:#777; }
   .hint { font-size:14px; color:#999; margin:14px 0; }
   .warn { margin-top:24px; font-size:14px; color:#999; text-align:center; line-height:1.6; }
@@ -73,6 +80,7 @@
     <button class="tab" onclick="show('sim',this)">③ 定投模拟</button>
     <button class="tab" onclick="show('guide',this)">④ 怎么用</button>
     <button class="tab" onclick="show('stocks',this)">⑤ 美股个股</button>
+    <button class="tab" onclick="show('hist',this)">⑥ 走势对比</button>
   </div>
   <section id="temp" class="panel active"><div class="cards"><div class="card red"><div class="name">沪深300</div><div class="level">偏高</div><div class="action">先停一停</div><div class="meta">PE分位 70.1%</div><div class="meta">510300 沪深300ETF</div><div class="meta">股息率 2.96%</div></div>
 <div class="card yellow"><div class="name">中证500</div><div class="level">合理</div><div class="action">正常定投</div><div class="meta">PE分位 56.9%</div><div class="meta">510500 中证500ETF</div><div class="meta">股息率 1.71%</div></div>
@@ -147,6 +155,7 @@
 <div class="stock-card yellow"><div class="name">亚马逊 <span class="ticker">AMZN</span></div><div class="price">$244.43</div><div class="pct">价格分位 40.5%</div><div class="chg">近1年 +0.1%　近1月 -1.9%</div></div>
 <div class="stock-card red"><div class="name">Meta <span class="ticker">META</span></div><div class="price">$609.89</div><div class="pct">价格分位 86.8%</div><div class="chg">近1年 -5.9%　近1月 -15.9%</div></div></div>
   </section>
+  <section id="hist" class="panel"><p class="hint">历史快照还只有一天，多跑几天后这里会显示每日对比。</p></section>
   <p class="warn">风险提示：本工具只做估值信息展示与定投纪律提醒，不构成投资建议；历史回测不代表未来收益，实际以基金为准。</p>
 <script>
 function show(id, btn){
