@@ -589,11 +589,14 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday):
   .hist-table td.red { background:#ffebee; }
   .note { font-size:16px; color:#777; }
   .hint { font-size:14px; color:#999; margin:14px 0; }
+  .stale { background:#fff3cd; border:2px solid #e0a800; color:#7a5c00; border-radius:12px;
+           padding:14px 16px; font-size:17px; font-weight:700; margin-bottom:16px; line-height:1.5; }
   .warn { margin-top:24px; font-size:14px; color:#999; text-align:center; line-height:1.6; }
 </style></head>
 <body>
   <h1>📈 指数温度 · 排名 · 定投模拟</h1>
   <div class="sub">__DATE__（__WEEKDAY__）</div>
+  <div id="stale" class="stale" style="display:none"></div>
   <div class="tabs">
     <button class="tab active" onclick="show('temp',this)">① 今日温度</button>
     <button class="tab" onclick="show('rank',this)">② 基金排名</button>
@@ -628,6 +631,24 @@ function show(id, btn){
   document.querySelectorAll('.tab').forEach(function(t){t.classList.remove('active');});
   btn.classList.add('active');
 }
+// 数据过期自检：工作日晚上还没更新，或数据超过 3 天，就在页面顶部提示
+(function(){
+  var built = "__DATE__";
+  var now = new Date();
+  var p = function(n){ return (n<10?"0":"")+n; };
+  var today = now.getFullYear()+"-"+p(now.getMonth()+1)+"-"+p(now.getDate());
+  var dow = now.getDay();            // 0=周日 6=周六
+  var isWorkday = dow>=1 && dow<=5;
+  var gapDays = (new Date(today) - new Date(built)) / 86400000;
+  var showIt = false;
+  if (built !== today && isWorkday && now.getHours() >= 19) showIt = true;   // 工作日收盘后仍没更新
+  if (gapDays > 3) showIt = true;                                          // 数据超过 3 天肯定出问题了
+  if (showIt) {
+    var el = document.getElementById("stale");
+    el.style.display = "block";
+    el.innerHTML = "⚠️ 这份数据是 " + built + " 的，今天（" + today + "）还没有更新。可以先按旧数据看，稍后再刷新。";
+  }
+})();
 </script>
 </body></html>
 """
