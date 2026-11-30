@@ -2,12 +2,19 @@ name: daily-refresh
 
 on:
   schedule:
-    # 北京时间工作日 18:17（UTC+8 -> UTC 10:17），收盘后自动刷新
+    # GitHub 免费仓库的定时任务经常延迟甚至跳漏，所以一天安排三次（北京时间）：
+    # 15:37 收盘后不久；18:17 主时间；20:47 补跑。漏一次还有下一次。
+    - cron: "37 7 * * 1-5"
     - cron: "17 10 * * 1-5"
+    - cron: "47 12 * * 1-5"
   workflow_dispatch: {}
 
 permissions:
   contents: write
+
+concurrency:
+  group: daily-refresh
+  cancel-in-progress: false   # 排队而非取消，避免两次运行同时推代码
 
 jobs:
   refresh:
@@ -41,4 +48,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add dashboard.html data.json history.json
           git commit -m "chore: daily refresh $(date -u +%Y-%m-%d)" || echo "无变化"
-          git push
+          git pull --rebase origin main || true
+          git push || (sleep 5 && git pull --rebase origin main && git push)

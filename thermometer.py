@@ -691,7 +691,17 @@ def push_wechat(cfg, text, today):
 
 def main():
     no_push = "--no-push" in sys.argv
+    force_push = "--force-push" in sys.argv
     cfg = load_config()
+
+    # 当天是否已经推送过（看上次保存的 data.json 日期），避免一天多次运行重复骚扰
+    pushed_today = False
+    if os.path.exists(DATA_PATH):
+        try:
+            with io.open(DATA_PATH, "r", encoding="utf-8") as f:
+                pushed_today = (json.load(f).get("date") == datetime.now().strftime("%Y-%m-%d"))
+        except Exception:
+            pass
 
     hist = load_history()
     prev_levels = {}
@@ -751,7 +761,11 @@ def main():
 
     print(text)
     print("\n看板已生成：%s" % HTML_PATH)
-    if not no_push:
+    if no_push:
+        pass
+    elif pushed_today and not force_push:
+        print("今天已经推送过，本次只更新数据，不重复推送（要重推加 --force-push）")
+    else:
         print(push_wechat(cfg, text, today))
 
 
