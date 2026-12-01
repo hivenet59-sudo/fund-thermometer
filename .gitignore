@@ -4,3 +4,6 @@ __pycache__/
 .DS_Store
 logs/
 push_token.txt
+cos_env.txt
+build/
+scf_package.zip
