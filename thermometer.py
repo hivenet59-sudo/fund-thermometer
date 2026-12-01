@@ -67,6 +67,26 @@ def now_cn():
     return datetime.now(CN_TZ)
 
 
+def derive_data_date(items, fallback):
+    """从数据源的日期字段推出「数据日期」（形如 12-01），跨年自动归到上一年。"""
+    base = fallback.replace(tzinfo=None) if fallback.tzinfo else fallback
+    dates = []
+    for it in items:
+        d = (it or {}).get("date") or ""
+        if len(d) == 5 and d[2] == "-":
+            try:
+                mm, dd = int(d[:2]), int(d[3:])
+                t = datetime(base.year, mm, dd)
+            except ValueError:
+                continue
+            if (t - base).days > 180:
+                t = datetime(base.year - 1, mm, dd)
+            dates.append(t)
+    if not dates:
+        return fallback.strftime("%Y-%m-%d")
+    return max(dates).strftime("%Y-%m-%d")
+
+
 def load_config():
     with io.open(CONFIG_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
@@ -603,7 +623,7 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday):
 </style></head>
 <body>
   <h1>📈 指数温度 · 排名 · 定投模拟</h1>
-  <div class="sub">__DATE__（__WEEKDAY__）</div>
+  <div class="sub">数据日期 __DATE__（__WEEKDAY__）</div>
   <div id="stale" class="stale" style="display:none"></div>
   <div class="tabs">
     <button class="tab active" onclick="show('temp',this)">① 今日温度</button>
@@ -688,6 +708,17 @@ def build_text(rows, ranked, today):
     return "\n".join(lines)
 
 
+def parse_tokens(raw):
+    """从文本里解析 token：跳过 # 注释行，按英文逗号切分，去掉空白。"""
+    items = []
+    for line in (raw or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        items.extend(line.split(","))
+    return [t.strip() for t in items if t.strip()]
+
+
 def push_wechat(cfg, text, today):
     p = cfg.get("push") or {}
     channel = p.get("channel", "none")
@@ -696,9 +727,22 @@ def push_wechat(cfg, text, today):
         token = os.environ.get("PUSH_TOKEN", "").strip()
         if token and channel == "none":
             channel = "pushplus"
+    if not token:
+        # 本地兜底：读 push_token.txt（自动跳过注释行）
+        local = os.path.join(HERE, "push_token.txt")
+        if os.path.exists(local):
+            try:
+                with io.open(local, "r", encoding="utf-8") as f:
+                    token = ",".join(parse_tokens(f.read()))
+                if token and channel == "none":
+                    channel = "pushplus"
+            except Exception:
+                pass
     if not token or channel == "none":
         return "未配置推送 token，跳过微信推送（设置 GitHub Secret PUSH_TOKEN 或编辑 config.json 的 push.token）"
-    tokens = [t.strip() for t in token.split(",") if t.strip()]
+    tokens = parse_tokens(token)
+    if not tokens:
+        return "推送 token 无效（为空或全是注释行），跳过"
     title = "指数温度 · %s" % today
     results = []
     for t in tokens:
@@ -723,12 +767,13 @@ def main():
     force_push = "--force-push" in sys.argv
     cfg = load_config()
 
-    # 当天是否已经推送过（看上次保存的 data.json 日期），避免一天多次运行重复骚扰
-    pushed_today = False
+    # 上次保存的数据日期，用来判断「这份数据是否已经推送过」
+    prev_data_date = None
     if os.path.exists(DATA_PATH):
         try:
             with io.open(DATA_PATH, "r", encoding="utf-8") as f:
-                pushed_today = (json.load(f).get("date") == now_cn().strftime("%Y-%m-%d"))
+                prev = json.load(f)
+                prev_data_date = prev.get("data_date") or prev.get("date")
         except Exception:
             pass
 
@@ -743,6 +788,10 @@ def main():
     except Exception as e:
         print("拉取估值数据失败：%r" % e)
         sys.exit(1)
+
+    run_at = now_cn()
+    data_date = derive_data_date(valuation.values(), run_at)
+    pushed_today = (prev_data_date == data_date)
 
     closes_map = {}
     for idx in cfg["indices"]:
@@ -769,9 +818,10 @@ def main():
             stock_closes[sym] = []
     stocks = build_stock_rows(cfg, stock_closes)
 
-    now = now_cn()
-    today = now.strftime("%Y-%m-%d")
-    weekday = "星期" + "一二三四五六日"[now.weekday()]
+    # 以「数据日期」为准，而不是运行时刻（半夜跑会自动归到收盘那天）
+    today = data_date
+    dt = datetime.strptime(data_date, "%Y-%m-%d")
+    weekday = "星期%s · 更新于 %s" % ("一二三四五六日"[dt.weekday()], run_at.strftime("%m-%d %H:%M"))
 
     today_snap = {"date": today, "rows": [{"name": r["name"], "metric_label": r["metric_label"], "pct": r["pct"], "level": r["level"]} for r in ranked]}
     snaps = [s for s in hist.get("snapshots", []) if s.get("date") != today]
@@ -784,7 +834,7 @@ def main():
     html = build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday)
 
     with io.open(DATA_PATH, "w", encoding="utf-8") as f:
-        json.dump({"date": today, "rows": rows, "ranked": ranked}, f, ensure_ascii=False, indent=2)
+        json.dump({"date": today, "data_date": data_date, "rows": rows, "ranked": ranked}, f, ensure_ascii=False, indent=2)
     with io.open(HTML_PATH, "w", encoding="utf-8") as f:
         f.write(html)
 
@@ -793,7 +843,7 @@ def main():
     if no_push:
         pass
     elif pushed_today and not force_push:
-        print("今天已经推送过，本次只更新数据，不重复推送（要重推加 --force-push）")
+        print("这份数据（%s）已经推送过，本次只更新数据，不重复推送（要重推加 --force-push）" % data_date)
     else:
         print(push_wechat(cfg, text, today))
 

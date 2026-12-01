@@ -72,8 +72,15 @@ def main():
 
     push = ""
     if os.path.exists("push_token.txt"):
+        tokens = []
         with open("push_token.txt", "r", encoding="utf-8") as f:
-            push = f.read().strip()
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):   # 跳过模板注释行
+                    continue
+                tokens.extend(t.strip() for t in line.split(",") if t.strip())
+        push = ",".join(tokens)
+        print("解析到 %d 个推送 token" % len(tokens))
 
     variables = {
         "COS_SECRET_ID": env["COS_SECRET_ID"],
