@@ -1,0 +1,4 @@
+# 复制本文件为 push_token.txt（不要带 .example），把下面一行换成你的 PushPlus token
+# 多人用英文逗号隔开，例如 token1,token2
+# 这个文件已被 .gitignore 忽略，不会上传到 GitHub
+你的PUSHPLUS_TOKEN

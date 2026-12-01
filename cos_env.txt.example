@@ -1,0 +1,6 @@
+# 复制本文件为 cos_env.txt（不要带 .example），填入你的腾讯云 COS 凭证
+# 这个文件已被 .gitignore 忽略，不会上传到 GitHub
+COS_SECRET_ID=你的SecretId
+COS_SECRET_KEY=你的SecretKey
+COS_REGION=ap-hongkong
+COS_BUCKET=fund-temp-mm-1396635403

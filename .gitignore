@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 .claude/
 .DS_Store
+logs/
+push_token.txt

@@ -19,7 +19,7 @@ import io
 import json
 import os
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -57,6 +57,14 @@ SIM_YEARS = [5, 10]
 BANK_RATE = 0.02  # 银行存款对比年化 2%
 
 RISK_WARNING = "风险提示：本工具只做估值信息展示与定投纪律提醒，不构成投资建议；历史回测不代表未来收益，实际以基金为准。"
+
+
+CN_TZ = timezone(timedelta(hours=8))
+
+
+def now_cn():
+    """北京时间。GitHub 的服务器是 UTC，直接 datetime.now() 会差 8 小时、跨日出错。"""
+    return datetime.now(CN_TZ)
 
 
 def load_config():
@@ -720,7 +728,7 @@ def main():
     if os.path.exists(DATA_PATH):
         try:
             with io.open(DATA_PATH, "r", encoding="utf-8") as f:
-                pushed_today = (json.load(f).get("date") == datetime.now().strftime("%Y-%m-%d"))
+                pushed_today = (json.load(f).get("date") == now_cn().strftime("%Y-%m-%d"))
         except Exception:
             pass
 
@@ -761,7 +769,7 @@ def main():
             stock_closes[sym] = []
     stocks = build_stock_rows(cfg, stock_closes)
 
-    now = datetime.now()
+    now = now_cn()
     today = now.strftime("%Y-%m-%d")
     weekday = "星期" + "一二三四五六日"[now.weekday()]
 
