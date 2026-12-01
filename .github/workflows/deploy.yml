@@ -1,12 +1,9 @@
 name: daily-refresh
 
 on:
-  schedule:
-    # GitHub 免费仓库的定时任务经常延迟甚至跳漏，所以一天安排三次（北京时间）：
-    # 15:37 收盘后不久；18:17 主时间；20:47 补跑。漏一次还有下一次。
-    - cron: "37 7 * * 1-5"
-    - cron: "17 10 * * 1-5"
-    - cron: "47 12 * * 1-5"
+  # 定时刷新已迁移到腾讯云函数（每天 18:20，见 deploy_scf.py），
+  # GitHub 定时任务延迟严重且经常跳过，关掉以免重复推送。
+  # 需要手动刷新时，用 Actions 页面的 Run workflow。
   workflow_dispatch: {}
 
 permissions:

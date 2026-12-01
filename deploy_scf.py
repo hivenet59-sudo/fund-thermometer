@@ -19,6 +19,40 @@ HANDLER = "scf_main.main_handler"
 RUNTIMES = ["Python3.10", "Python3.9", "Python3.7"]
 
 
+def wait_active(client, tries=45):
+    """等函数状态变成 Active（正常）。创建/更新后立刻发下一个请求会失败。"""
+    import time
+    for _ in range(tries):
+        try:
+            q = models.GetFunctionRequest()
+            q.from_json_string(json.dumps({"FunctionName": FUNC}))
+            st = client.GetFunction(q).Status
+            if st == "Active":
+                return True
+            if _ % 5 == 0:
+                print("等待函数就绪（当前 %s）..." % st)
+        except TencentCloudSDKException:
+            pass
+        time.sleep(3)
+    print("等待超时，继续尝试")
+    return False
+
+
+def _retry(fn, label, tries=10):
+    """操作撞上「函数忙」时自动重试。"""
+    import time
+    for i in range(tries):
+        try:
+            return fn()
+        except TencentCloudSDKException as e:
+            msg = str(e)
+            if "Updating" in msg or "Creating" in msg or "Running" in msg or "无法进行此操作" in msg:
+                time.sleep(4)
+                continue
+            raise
+    print("%s：多次重试仍失败" % label)
+
+
 def load_env():
     env = {}
     with open("cos_env.txt", "r", encoding="utf-8") as f:
@@ -82,10 +116,14 @@ def main():
         print("所有运行时都创建失败")
         sys.exit(1)
 
+    wait_active(client)
+
     if not created:
         upd = models.UpdateFunctionCodeRequest()
         upd.from_json_string(json.dumps({"FunctionName": FUNC, "ZipFile": zip_b64}))
-        client.UpdateFunctionCode(upd)
+        _retry(lambda: client.UpdateFunctionCode(upd), "更新代码")
+        wait_active(client)
+
         cfg = models.UpdateFunctionConfigurationRequest()
         cfg.from_json_string(json.dumps({
             "FunctionName": FUNC,
@@ -93,10 +131,13 @@ def main():
             "Timeout": 300,
             "Environment": {"Variables": [{"Key": k, "Value": v} for k, v in variables.items()]},
         }))
-        client.UpdateFunctionConfiguration(cfg)
+        _retry(lambda: client.UpdateFunctionConfiguration(cfg), "更新配置")
+        wait_active(client)
         print("代码与配置已更新")
 
-    # 2. 定时触发器（每天 18:20，SCF cron 7 段：秒 分 时 日 月 周 年）
+    wait_active(client)
+
+    # 3. 定时触发器（每天 18:20，SCF cron 7 段：秒 分 时 日 月 周 年）
     trig = models.CreateTriggerRequest()
     trig.from_json_string(json.dumps({
         "FunctionName": FUNC,
@@ -104,21 +145,26 @@ def main():
         "Type": "timer",
         "TriggerDesc": "0 20 18 * * * *",
     }))
+    wait_active(client)
     try:
-        client.CreateTrigger(trig)
+        _retry(lambda: client.CreateTrigger(trig), "添加触发器")
         print("已添加定时触发器：每天 18:20")
     except TencentCloudSDKException as e:
-        print("触发器：%s" % e)
+        msg = str(e)
+        if "exist" in msg.lower() or "已存在" in msg:
+            print("定时触发器已存在，跳过")
+        else:
+            print("触发器：%s" % e)
 
-    # 3. 立刻跑一次验证
+    # 4. 立刻跑一次验证
+    wait_active(client)
     inv = models.InvokeRequest()
     inv.from_json_string(json.dumps({"FunctionName": FUNC, "InvocationType": "RequestResponse"}))
-    r = client.Invoke(inv)
-    try:
-        res = json.loads(r.Result.Ret)
-        print("调用结果：%s" % json.dumps(res, ensure_ascii=False)[:600])
-    except Exception:
-        print("调用返回：%s" % str(r.Result.Ret)[:600])
+    r = _retry(lambda: client.Invoke(inv), "调用函数")
+    if r is None:
+        print("调用失败，请稍后在控制台手动测试")
+        return
+    print("调用返回：%s" % r.to_json_string()[:800])
 
 
 if __name__ == "__main__":
