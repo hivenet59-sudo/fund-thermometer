@@ -20,5 +20,17 @@
   "push": {
     "channel": "pushplus",
     "token": ""
+  },
+  "screen": {
+    "exclude_st": true,
+    "min_market_cap": 30,
+    "max_market_cap": 200,
+    "min_zdf": 3,
+    "max_zdf": 5,
+    "min_lb": 2,
+    "max_lb": 5,
+    "min_hsl": 2,
+    "max_hsl": 5,
+    "max_price": 20
   }
 }

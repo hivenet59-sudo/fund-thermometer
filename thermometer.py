@@ -487,6 +487,113 @@ def build_stock_cards(stocks):
     return "\n".join(cards)
 
 
+RANK_URL = ("https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList"
+            "?_appver=11.1.0&board_code=aStock&sort_type=priceRatio&direct=down"
+            "&offset={offset}&count=200")
+
+
+def fetch_market_rank(stop_below=None, max_pages=40):
+    """腾讯 A 股涨幅榜（降序）。抓到涨幅低于 stop_below 就停，不用翻完整市场。"""
+    items = []
+    for page in range(max_pages):
+        r = requests.get(RANK_URL.format(offset=page * 200), headers=HEADERS, timeout=25)
+        r.raise_for_status()
+        data = (r.json().get("data") or {})
+        lst = data.get("rank_list") or []
+        if not lst:
+            break
+        items.extend(lst)
+        if data.get("total") and len(items) >= int(data["total"]):
+            break
+        if stop_below is not None:
+            try:
+                if float(lst[-1].get("zdf") or 0) < stop_below:
+                    break
+            except ValueError:
+                pass
+    return items
+
+
+def _f(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def screen_stocks(raw, cfg):
+    """按 config.json 的 screen 条件筛选：沪深、去ST、市值/涨幅/量比/换手/股价。"""
+    s = cfg.get("screen") or {}
+    out = []
+    for it in raw:
+        code = (it.get("code") or "").lower()
+        name = it.get("name") or ""
+        if not (code.startswith("sh") or code.startswith("sz")):
+            continue  # 只要沪深两市，排除北交所
+        if s.get("exclude_st", True) and ("ST" in name.upper() or "退" in name):
+            continue
+        zsz = _f(it.get("zsz"))       # 总市值（亿）
+        ltsz = _f(it.get("ltsz"))     # 流通市值（亿）
+        zdf = _f(it.get("zdf"))       # 涨跌幅 %
+        lb = _f(it.get("lb"))         # 量比
+        hsl = _f(it.get("hsl"))       # 换手率 %
+        zxj = _f(it.get("zxj"))       # 现价
+        if None in (zsz, zdf, lb, hsl, zxj):
+            continue
+        if not (s.get("min_market_cap", 30) <= zsz <= s.get("max_market_cap", 200)):
+            continue
+        if not (s.get("min_zdf", 3) <= zdf <= s.get("max_zdf", 5)):
+            continue
+        if not (s.get("min_lb", 2) <= lb <= s.get("max_lb", 5)):
+            continue
+        if not (s.get("min_hsl", 2) <= hsl <= s.get("max_hsl", 5)):
+            continue
+        if zxj > s.get("max_price", 20):
+            continue
+        out.append({
+            "code": code[2:], "prefix": code[:2], "name": name,
+            "price": round(zxj, 2), "zdf": round(zdf, 2),
+            "lb": round(lb, 2), "hsl": round(hsl, 2),
+            "zsz": round(zsz, 1), "ltsz": round(ltsz, 1) if ltsz else None,
+            "pe": round(_f(it.get("pe_ttm")) or 0, 1) or None,
+            "turnover": _f(it.get("turnover")),
+            "zf": round(_f(it.get("zf")) or 0, 1),
+        })
+    out.sort(key=lambda x: -x["zdf"])
+    return out
+
+
+def build_screen_html(screened, cfg, err=None):
+    s = cfg.get("screen") or {}
+    cond = ("沪深两市（不含ST/退市）｜总市值 %s~%s亿｜涨幅 %s%%~%s%%｜量比 %s~%s｜换手 %s%%~%s%%｜股价 ≤%s元"
+            % (s.get("min_market_cap", 30), s.get("max_market_cap", 200),
+               s.get("min_zdf", 3), s.get("max_zdf", 5),
+               s.get("min_lb", 2), s.get("max_lb", 5),
+               s.get("min_hsl", 2), s.get("max_hsl", 5),
+               s.get("max_price", 20)))
+    if err:
+        return ('<p class="hint">筛选条件：%s</p>'
+                '<div class="card gray"><div class="note">今日行情拉取失败：%s</div></div>' % (cond, err))
+    if not screened:
+        return ('<p class="hint">筛选条件：%s</p>'
+                '<div class="card gray"><div class="note">今天没有符合条件的股票。</div></div>' % cond)
+    rows = []
+    for r in screened:
+        pe = ("%.1f" % r["pe"]) if r.get("pe") else "-"
+        ltsz = ("%.1f" % r["ltsz"]) if r.get("ltsz") else "-"
+        rows.append(
+            '<tr><td class="mono">%s</td><td class="sname">%s</td><td>%.2f</td>'
+            '<td class="up">+%.2f%%</td><td>%.2f</td><td>%.2f%%</td>'
+            '<td>%.1f</td><td>%s</td><td>%s</td></tr>'
+            % (r["code"], r["name"], r["price"], r["zdf"], r["lb"], r["hsl"], r["zsz"], ltsz, pe))
+    return ('<p class="hint">筛选条件：%s</p>'
+            '<p class="hint">今日筛出 <b>%d</b> 只，按涨幅排序：</p>'
+            '<div class="screen-wrap"><table class="screen-table">'
+            '<tr><th>代码</th><th>名称</th><th>现价</th><th>涨幅</th><th>量比</th><th>换手</th>'
+            '<th>总市值(亿)</th><th>流通市值(亿)</th><th>市盈率TTM</th></tr>%s</table></div>'
+            % (cond, len(screened), "".join(rows)))
+
+
 def build_history_html(hist):
     snaps = hist.get("snapshots", [])[-5:]
     if len(snaps) < 2:
@@ -539,7 +646,7 @@ def build_guide_html():
 </div>"""
 
 
-def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday):
+def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, screen_html=""):
     temp = build_temp_cards(rows)
     rank = build_rank_cards(ranked)
     sim = build_sim_cards(cfg, ranked, closes_map)
@@ -615,6 +722,14 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday):
   .hist-table td.green { background:#e8f5e9; }
   .hist-table td.yellow { background:#fff8e1; }
   .hist-table td.red { background:#ffebee; }
+  .screen-wrap { overflow-x:auto; }
+  .screen-table { width:100%; border-collapse:collapse; background:#fff; border-radius:12px; overflow:hidden; min-width:620px; }
+  .screen-table th, .screen-table td { padding:9px 7px; text-align:center; border-bottom:1px solid #eee; font-size:14px; }
+  .screen-table th { background:#f5f6f8; font-weight:700; white-space:nowrap; }
+  .screen-table td { color:#333; }
+  .screen-table td.mono { font-family:Consolas,monospace; font-size:13px; color:#666; }
+  .screen-table td.sname { font-weight:700; }
+  .screen-table td.up { color:#c62828; font-weight:700; }
   .note { font-size:16px; color:#777; }
   .hint { font-size:14px; color:#999; margin:14px 0; }
   .stale { background:#fff3cd; border:2px solid #e0a800; color:#7a5c00; border-radius:12px;
@@ -632,6 +747,7 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday):
     <button class="tab" onclick="show('guide',this)">④ 怎么用</button>
     <button class="tab" onclick="show('stocks',this)">⑤ 美股个股</button>
     <button class="tab" onclick="show('hist',this)">⑥ 走势对比</button>
+    <button class="tab" onclick="show('screen',this)">⑦ 选股筛选</button>
   </div>
   <section id="temp" class="panel active"><div class="cards">__TEMP__</div></section>
   <section id="rank" class="panel">
@@ -651,6 +767,7 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday):
     <div class="stock-cards">__STOCKS__</div>
   </section>
   <section id="hist" class="panel">__HIST__</section>
+  <section id="screen" class="panel">__SCREEN__</section>
   <p class="warn">__WARN__</p>
 <script>
 function show(id, btn){
@@ -689,6 +806,7 @@ function show(id, btn){
             .replace("__GUIDE__", guide)
             .replace("__STOCKS__", stocks_html)
             .replace("__HIST__", hist_html)
+            .replace("__SCREEN__", screen_html)
             .replace("__WARN__", RISK_WARNING))
     return html
 
@@ -818,6 +936,19 @@ def main():
             stock_closes[sym] = []
     stocks = build_stock_rows(cfg, stock_closes)
 
+    # 选股筛选：沪深涨幅榜 + 条件过滤（失败不影响主看板）
+    screened = []
+    screen_err = None
+    try:
+        sc = cfg.get("screen") or {}
+        raw = fetch_market_rank(stop_below=sc.get("min_zdf", 3))
+        screened = screen_stocks(raw, cfg)
+        print("选股筛选：抓取 %d 只，命中 %d 只" % (len(raw), len(screened)))
+    except Exception as e:
+        screen_err = "%r" % e
+        print("选股筛选失败：%r" % e)
+    screen_html = build_screen_html(screened, cfg, screen_err)
+
     # 以「数据日期」为准，而不是运行时刻（半夜跑会自动归到收盘那天）
     today = data_date
     dt = datetime.strptime(data_date, "%Y-%m-%d")
@@ -831,10 +962,11 @@ def main():
     save_history(hist)
 
     text = build_text(rows, ranked, today)
-    html = build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday)
+    html = build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, screen_html)
 
     with io.open(DATA_PATH, "w", encoding="utf-8") as f:
-        json.dump({"date": today, "data_date": data_date, "rows": rows, "ranked": ranked}, f, ensure_ascii=False, indent=2)
+        json.dump({"date": today, "data_date": data_date, "rows": rows, "ranked": ranked,
+                   "screened": screened}, f, ensure_ascii=False, indent=2)
     with io.open(HTML_PATH, "w", encoding="utf-8") as f:
         f.write(html)
 
