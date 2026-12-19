@@ -594,6 +594,127 @@ def build_screen_html(screened, cfg, err=None):
             % (cond, len(screened), "".join(rows)))
 
 
+KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={sym},day,,,120,qfq"
+
+
+def fetch_stock_kline(symbol, count=120):
+    """腾讯日线（前复权）：返回 [(日期, 收盘价, 成交量)]"""
+    url = KLINE_URL.format(sym=symbol)
+    r = requests.get(url, headers=HEADERS, timeout=25)
+    r.raise_for_status()
+    data = r.json().get("data") or {}
+    d = data.get(symbol) or {}
+    rows = d.get("qfqday") or d.get("day") or []
+    out = []
+    for row in rows:
+        try:
+            out.append((row[0], float(row[2]), float(row[5])))
+        except (IndexError, ValueError, TypeError):
+            continue
+    return out
+
+
+def _ema(vals, n):
+    if not vals:
+        return []
+    k = 2.0 / (n + 1)
+    out = [vals[0]]
+    for v in vals[1:]:
+        out.append(v * k + out[-1] * (1 - k))
+    return out
+
+
+def _first_resonance(closes, vols, opens=None, highs=None, lows=None):
+    """对一只股票算四维：返回各维度是否红 + 数值描述。"""
+    if len(closes) < 30:
+        return None
+    ma5 = sum(closes[-5:]) / 5
+    ma10 = sum(closes[-10:]) / 10
+    ma20 = sum(closes[-20:]) / 20
+    ma20_prev = sum(closes[-25:-5]) / 20 if len(closes) >= 25 else ma20
+    trend_red = closes[-1] > ma5 > ma10 > ma20 and ma20 > ma20_prev
+
+    avg5_vol = sum(vols[-6:-1]) / 5 if len(vols) >= 6 else 0
+    vol_red = bool(avg5_vol and vols[-1] > avg5_vol * 1.5)
+
+    e12 = _ema(closes, 12)
+    e26 = _ema(closes, 26)
+    dif = [a - b for a, b in zip(e12, e26)]
+    dea = _ema(dif, 9)
+    macd_red = dif[-1] > dea[-1] and dif[-1] > 0
+
+    gains = [max(closes[i] - closes[i - 1], 0) for i in range(1, len(closes))]
+    losses = [max(closes[i - 1] - closes[i], 0) for i in range(1, len(closes))]
+    n = max(1, min(14, len(gains)))
+    ag = sum(gains[-n:]) / n
+    al = sum(losses[-n:]) / n
+    rsi = 100.0 if al == 0 else 100 - 100 / (1 + ag / al)
+    rsi_red = 50 <= rsi <= 80
+
+    dims = [
+        {"name": "趋势", "red": trend_red, "val": "MA5 %.2f / MA10 %.2f / MA20 %.2f" % (ma5, ma10, ma20)},
+        {"name": "量能", "red": vol_red, "val": "今量 %.1f万手 / 前5日均 %.1f万手" % (vols[-1] / 10000, avg5_vol / 10000)},
+        {"name": "动量", "red": macd_red, "val": "DIF %.3f / DEA %.3f" % (dif[-1], dea[-1])},
+        {"name": "强弱", "red": rsi_red, "val": "RSI14 %.1f" % rsi},
+    ]
+    return dims, sum(1 for d in dims if d["red"])
+
+
+def build_resonance(cfg, screened, max_check=30):
+    """对今日筛出的股票（最多 max_check 只）算四维共振。"""
+    rows = []
+    for s in screened[:max_check]:
+        sym = (s.get("prefix") or "sz") + s["code"]
+        try:
+            kl = fetch_stock_kline(sym)
+        except Exception as e:
+            rows.append({"name": s["name"], "code": s["code"], "err": "%r" % e})
+            continue
+        res = _first_resonance([c for _, c, _ in kl], [v for _, _, v in kl])
+        if not res:
+            rows.append({"name": s["name"], "code": s["code"], "err": "数据不足"})
+            continue
+        dims, cnt = res
+        rows.append({"name": s["name"], "code": s["code"], "dims": dims, "cnt": cnt,
+                     "resonance": cnt == 4, "price": s["price"], "zdf": s["zdf"]})
+    rows.sort(key=lambda x: -x.get("cnt", -1))
+    return rows
+
+
+def build_resonance_html(res_rows):
+    if not res_rows:
+        return ('<p class="hint">还没有可算的股票（今日筛选无结果）。</p>'
+                '<p class="hint">四维共振 = 趋势(均线多头) + 量能(放量) + 动量(MACD金叉) + 强弱(RSI≥50) 四个维度同时走强。</p>')
+    cards = []
+    n_res = sum(1 for r in res_rows if r.get("resonance"))
+    for r in res_rows:
+        if r.get("err"):
+            cards.append('<div class="res-card gray"><div class="res-head"><b>%s</b> <span class="res-code">%s</span>'
+                         '<span class="res-tag">数据不足</span></div></div>' % (r["name"], r["code"]))
+            continue
+        chips = []
+        for d in r["dims"]:
+            cls = "red" if d["red"] else "green"
+            chips.append('<span class="chip %s">%s %s</span>' % (cls, d["name"], "红" if d["red"] else "绿"))
+        tag = ('<span class="res-tag hit">四维共振 ✓</span>' if r["resonance"]
+               else '<span class="res-tag">%d/4 红</span>' % r["cnt"])
+        cards.append(
+            '<div class="res-card %s"><div class="res-head"><b>%s</b> <span class="res-code">%s</span>'
+            '<span class="res-sub">%.2f  %+.2f%%</span>%s</div>'
+            '<div class="res-chips">%s</div>'
+            '<div class="res-vals">%s</div></div>'
+            % ("hit" if r["resonance"] else "", r["name"], r["code"], r["price"], r["zdf"], tag,
+               "".join(chips),
+               " · ".join("%s: %s" % (d["name"], d["val"]) for d in r["dims"])))
+    return ('<p class="hint">对今日「⑦ 选股筛选」的结果，逐个算四个维度：<b>趋势</b>（收盘价 &gt; MA5 &gt; MA10 &gt; MA20，且 MA20 向上）、'
+            '<b>量能</b>（今日成交量 &gt; 前5日均量×1.5）、<b>动量</b>（MACD 的 DIF &gt; DEA 且 DIF 在零轴上方）、<b>强弱</b>（RSI14 在 50~80 之间）。'
+            '四个都红 = 「四维共振」。</p>'
+            '<p class="hint">今日 <b>%d</b> 只里，四维共振 <b>%d</b> 只。</p>'
+            '<div class="res-list">%s</div>'
+            '<p class="hint">⚠️ 技术指标只能描述过去，不能预测未来。四维共振也不代表一定上涨，不构成买卖建议。</p>'
+            % (len(res_rows), n_res, "".join(cards)))
+
+
 def build_history_html(hist):
     snaps = hist.get("snapshots", [])[-5:]
     if len(snaps) < 2:
@@ -646,7 +767,7 @@ def build_guide_html():
 </div>"""
 
 
-def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, screen_html=""):
+def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, screen_html="", resonance_html=""):
     temp = build_temp_cards(rows)
     rank = build_rank_cards(ranked)
     sim = build_sim_cards(cfg, ranked, closes_map)
@@ -730,6 +851,20 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, scre
   .screen-table td.mono { font-family:Consolas,monospace; font-size:13px; color:#666; }
   .screen-table td.sname { font-weight:700; }
   .screen-table td.up { color:#c62828; font-weight:700; }
+  .res-list { display:flex; flex-direction:column; gap:12px; }
+  .res-card { border:2px solid #e0e0e0; border-radius:14px; padding:14px 16px; background:#fff; }
+  .res-card.hit { border-color:#e53935; background:#fff5f5; }
+  .res-card.gray { opacity:.6; }
+  .res-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .res-code { font-family:Consolas,monospace; color:#888; font-size:15px; }
+  .res-sub { color:#666; font-size:15px; }
+  .res-tag { margin-left:auto; font-size:14px; font-weight:700; color:#888; background:#f0f0f0; border-radius:8px; padding:2px 10px; }
+  .res-tag.hit { color:#fff; background:#d32f2f; }
+  .res-chips { margin-top:8px; display:flex; gap:8px; flex-wrap:wrap; }
+  .chip { font-size:16px; font-weight:700; border-radius:8px; padding:4px 11px; }
+  .chip.red { background:#ffebee; color:#c62828; }
+  .chip.green { background:#e8f5e9; color:#2e7d32; }
+  .res-vals { margin-top:8px; font-size:13px; color:#888; line-height:1.6; }
   .note { font-size:16px; color:#777; }
   .hint { font-size:14px; color:#999; margin:14px 0; }
   .stale { background:#fff3cd; border:2px solid #e0a800; color:#7a5c00; border-radius:12px;
@@ -748,6 +883,7 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, scre
     <button class="tab" onclick="show('stocks',this)">⑤ 美股个股</button>
     <button class="tab" onclick="show('hist',this)">⑥ 走势对比</button>
     <button class="tab" onclick="show('screen',this)">⑦ 选股筛选</button>
+    <button class="tab" onclick="show('reso',this)">⑧ 四维共振</button>
   </div>
   <section id="temp" class="panel active"><div class="cards">__TEMP__</div></section>
   <section id="rank" class="panel">
@@ -768,6 +904,7 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, scre
   </section>
   <section id="hist" class="panel">__HIST__</section>
   <section id="screen" class="panel">__SCREEN__</section>
+  <section id="reso" class="panel">__RESONANCE__</section>
   <p class="warn">__WARN__</p>
 <script>
 function show(id, btn){
@@ -807,6 +944,7 @@ function show(id, btn){
             .replace("__STOCKS__", stocks_html)
             .replace("__HIST__", hist_html)
             .replace("__SCREEN__", screen_html)
+            .replace("__RESONANCE__", resonance_html)
             .replace("__WARN__", RISK_WARNING))
     return html
 
@@ -949,6 +1087,15 @@ def main():
         print("选股筛选失败：%r" % e)
     screen_html = build_screen_html(screened, cfg, screen_err)
 
+    # 四维共振：对今日筛出的股票算技术面四维
+    res_rows = []
+    try:
+        res_rows = build_resonance(cfg, screened)
+        print("四维共振：%d 只里 %d 只全红" % (len(res_rows), sum(1 for r in res_rows if r.get("resonance"))))
+    except Exception as e:
+        print("四维共振计算失败：%r" % e)
+    resonance_html = build_resonance_html(res_rows)
+
     # 以「数据日期」为准，而不是运行时刻（半夜跑会自动归到收盘那天）
     today = data_date
     dt = datetime.strptime(data_date, "%Y-%m-%d")
@@ -962,11 +1109,11 @@ def main():
     save_history(hist)
 
     text = build_text(rows, ranked, today)
-    html = build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, screen_html)
+    html = build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, screen_html, resonance_html)
 
     with io.open(DATA_PATH, "w", encoding="utf-8") as f:
         json.dump({"date": today, "data_date": data_date, "rows": rows, "ranked": ranked,
-                   "screened": screened}, f, ensure_ascii=False, indent=2)
+                   "screened": screened, "resonance": res_rows}, f, ensure_ascii=False, indent=2)
     with io.open(HTML_PATH, "w", encoding="utf-8") as f:
         f.write(html)
 
