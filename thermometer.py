@@ -762,16 +762,23 @@ def _res_cards(rows):
 
 
 def build_resonance_html(watch_rows, res_rows):
+    howto = ('<div class="guide-card">'
+             '<h2>怎么看（只看，不用操作）</h2>'
+             '<div class="guide-step">1. 每天收盘后打开这一页，往下看就行，<b>不用点任何按钮</b>。</div>'
+             '<div class="guide-step">2. 每只股票有 4 个灯：<b>红灯 = 这个维度走强</b>，<b>绿灯 = 这个维度没达标</b>。</div>'
+             '<div class="guide-step">3. 4 个全是红灯 = 「<b>四维共振</b>」，红得越多越强。</div>'
+             '<div class="guide-step">4. 它只是帮你看当天的强弱，<b>不是叫你买</b>；全红也不保证明天一定涨。</div>'
+             '</div>')
     desc = ('<p class="hint">四个维度：<b>趋势</b>（收盘价 &gt; MA5 &gt; MA10 &gt; MA20，且 MA20 向上）、'
             '<b>量能</b>（今日成交量 &gt; 前5日均量×1.5）、<b>动量</b>（MACD 的 DIF &gt; DEA 且 DIF 在零轴上方）、'
             '<b>强弱</b>（RSI14 在 50~80 之间）。四个都红 = 「四维共振」。</p>')
-    parts = [desc]
+    parts = [howto, desc]
     if watch_rows:
         n_w = sum(1 for r in watch_rows if r.get("resonance"))
         parts.append('<h2 class="sec-h">我的自选股 <span class="sec-sub">%d 只，四维共振 %d 只</span></h2>' % (len(watch_rows), n_w))
         parts.append('<div class="res-list">%s</div>' % _res_cards(watch_rows))
     else:
-        parts.append('<p class="hint">还没加自选股（在 config.json 的 watchlist 里加代码即可）。</p>')
+        parts.append('<p class="hint">自选股还没有内容（让家里人把你想看的股票代码加进去即可）。</p>')
     if res_rows:
         n_res = sum(1 for r in res_rows if r.get("resonance"))
         parts.append('<h2 class="sec-h">今日筛选出的股票 <span class="sec-sub">%d 只，四维共振 %d 只</span></h2>' % (len(res_rows), n_res))
@@ -930,6 +937,13 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, scre
   .chip.red { background:#ffebee; color:#c62828; }
   .chip.green { background:#e8f5e9; color:#2e7d32; }
   .res-vals { margin-top:8px; font-size:13px; color:#888; line-height:1.6; }
+  .wl-box { background:#fff; border:2px solid #1565c0; border-radius:14px; padding:14px 16px; margin-bottom:14px; }
+  .wl-box b { display:block; font-size:18px; margin-bottom:8px; }
+  .wl-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .wl-input { font-size:20px; padding:10px 12px; border:2px solid #ccc; border-radius:10px; width:190px; }
+  .wl-btn { font-size:19px; font-weight:700; padding:10px 22px; border:none; border-radius:10px; background:#1565c0; color:#fff; cursor:pointer; }
+  .wl-recent { margin-top:8px; display:flex; flex-wrap:wrap; gap:8px; }
+  .wl-chip { font-size:16px; padding:6px 12px; border:1px solid #ccc; border-radius:20px; background:#f5f5f5; cursor:pointer; }
   .sec-h { font-size:20px; font-weight:700; margin:18px 0 10px; color:#1565c0; }
   .sec-sub { font-size:14px; font-weight:400; color:#888; margin-left:8px; }
   .note { font-size:16px; color:#777; }
@@ -971,7 +985,19 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, scre
   </section>
   <section id="hist" class="panel">__HIST__</section>
   <section id="screen" class="panel">__SCREEN__</section>
-  <section id="reso" class="panel">__RESONANCE__</section>
+  <section id="reso" class="panel">
+    <div class="wl-box">
+      <b>输入股票代码，看它的四维共振</b>
+      <div class="wl-row">
+        <input id="wl-code" class="wl-input" placeholder="6位代码，如 600519" maxlength="10" onkeydown="if(event.key==='Enter'){wlLookup()}">
+        <button class="wl-btn" onclick="wlLookup()">查看</button>
+      </div>
+      <div id="wl-msg" class="hint"></div>
+      <div id="wl-result" class="res-list"></div>
+      <div id="wl-recent" class="wl-recent"></div>
+    </div>
+    __RESONANCE__
+  </section>
   <p class="warn">__WARN__</p>
 <script>
 function show(id, btn){
@@ -998,6 +1024,110 @@ function show(id, btn){
     el.innerHTML = "⚠️ 这份数据是 " + built + " 的，今天（" + today + "）还没有更新。可以先按旧数据看，稍后再刷新。";
   }
 })();
+
+// ===== 输入代码 → 现算四维共振（浏览器直接取腾讯行情，不经过服务器）=====
+function wlSym(code){
+  code = String(code || '').trim().toLowerCase();
+  if (/^(sh|sz|bj)[0-9]{6}$/.test(code)) return code;
+  if (/^[0-9]{6}$/.test(code)) {
+    if (code[0] === '6') return 'sh' + code;
+    if (code[0] === '0' || code[0] === '3') return 'sz' + code;
+    return 'bj' + code;
+  }
+  return '';
+}
+function wlEma(a, n){ var k = 2 / (n + 1), o = [a[0]]; for (var i = 1; i < a.length; i++) o.push(a[i] * k + o[i - 1] * (1 - k)); return o; }
+function wlCalc(c, v){
+  var n = c.length;
+  if (n < 30) return null;
+  var s = 0, i;
+  for (i = n - 5; i < n; i++) s += c[i]; var ma5 = s / 5;
+  s = 0; for (i = n - 10; i < n; i++) s += c[i]; var ma10 = s / 10;
+  s = 0; for (i = n - 20; i < n; i++) s += c[i]; var ma20 = s / 20;
+  s = 0; for (i = n - 25; i < n - 5; i++) s += c[i]; var ma20p = s / 20;
+  var trend = c[n - 1] > ma5 && ma5 > ma10 && ma10 > ma20 && ma20 > ma20p;
+  s = 0; for (i = n - 6; i < n - 1; i++) s += v[i]; var v5 = s / 5;
+  var volRed = v5 > 0 && v[n - 1] > v5 * 1.5;
+  var e12 = wlEma(c, 12), e26 = wlEma(c, 26);
+  var dif = e12.map(function (x, j) { return x - e26[j]; });
+  var dea = wlEma(dif, 9);
+  var macd = dif[n - 1] > dea[n - 1] && dif[n - 1] > 0;
+  var g = 0, l = 0, m = Math.min(14, n - 1);
+  for (i = n - m; i < n; i++) { var d = c[i] - c[i - 1]; if (d > 0) g += d; else l -= d; }
+  g /= m; l /= m;
+  var rsi = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+  var rsiRed = rsi >= 50 && rsi <= 80;
+  return [
+    {n: '趋势', r: trend, v: 'MA5 ' + ma5.toFixed(2) + ' / MA10 ' + ma10.toFixed(2) + ' / MA20 ' + ma20.toFixed(2)},
+    {n: '量能', r: volRed, v: '今量 ' + (v[n - 1] / 10000).toFixed(1) + '万手 / 前5日均 ' + (v5 / 10000).toFixed(1) + '万手'},
+    {n: '动量', r: macd, v: 'DIF ' + dif[n - 1].toFixed(3) + ' / DEA ' + dea[n - 1].toFixed(3)},
+    {n: '强弱', r: rsiRed, v: 'RSI14 ' + rsi.toFixed(1)}
+  ];
+}
+async function wlFetch(sym){
+  var out = {sym: sym, name: sym.slice(2)};
+  try {
+    var r = await fetch('https://qt.gtimg.cn/q=' + sym);
+    var buf = await r.arrayBuffer();
+    var txt = new TextDecoder('gbk').decode(buf);
+    var p = txt.split('~');
+    if (p.length > 32) { out.name = String(p[1] || '').replace(/^(XD|XR|DR)/, ''); out.price = parseFloat(p[3]); out.zdf = parseFloat(p[32]); }
+  } catch (e) {}
+  try {
+    var url = 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=' + sym + ',day,,,120,qfq';
+    var j = await (await fetch(url)).json();
+    var d = (j.data || {})[sym] || {};
+    var rows = d.qfqday || d.day || [];
+    var c = [], v = [];
+    rows.forEach(function (x) { c.push(parseFloat(x[2])); v.push(parseFloat(x[5])); });
+    var res = wlCalc(c, v);
+    if (res) out.dims = res;
+    else out.err = '数据不足';
+  } catch (e) { out.err = String(e); }
+  return out;
+}
+function wlCard(r){
+  var code = r.sym.slice(2);
+  if (!r.dims) return '<div class="res-card gray"><div class="res-head"><b>' + r.name + '</b> <span class="res-code">' + code + '</span><span class="res-tag">数据不足</span></div></div>';
+  var dims = r.dims, cnt = 0;
+  dims.forEach(function (d) { if (d.r) cnt++; });
+  var chips = dims.map(function (d) { return '<span class="chip ' + (d.r ? 'red' : 'green') + '">' + d.n + ' ' + (d.r ? '红' : '绿') + '</span>'; }).join('');
+  var vals = dims.map(function (d) { return d.n + ': ' + d.v; }).join(' · ');
+  var price = (r.price != null && !isNaN(r.price)) ? r.price.toFixed(2) : '-';
+  var zdf = (r.zdf != null && !isNaN(r.zdf)) ? (r.zdf >= 0 ? '+' : '') + r.zdf.toFixed(2) + '%' : '';
+  return '<div class="res-card ' + (cnt === 4 ? 'hit' : '') + '"><div class="res-head"><b>' + r.name + '</b> <span class="res-code">' + code + '</span><span class="res-sub">' + price + '  ' + zdf + '</span>' + (cnt === 4 ? '<span class="res-tag hit">四维共振 ✓</span>' : '<span class="res-tag">' + cnt + '/4 红</span>') + '</div><div class="res-chips">' + chips + '</div><div class="res-vals">' + vals + '</div></div>';
+}
+function wlRecentGet(){ try { return JSON.parse(localStorage.getItem('wl_recent') || '[]'); } catch (e) { return []; } }
+function wlRecentPush(sym){
+  try {
+    var a = wlRecentGet().filter(function (s) { return s !== sym; });
+    a.unshift(sym); a = a.slice(0, 8);
+    localStorage.setItem('wl_recent', JSON.stringify(a));
+  } catch (e) {}
+  wlRecentRender();
+}
+function wlRecentRender(){
+  var box = document.getElementById('wl-recent');
+  if (!box) return;
+  var a = wlRecentGet();
+  if (!a.length) { box.innerHTML = ''; return; }
+  box.innerHTML = '<span class="hint" style="margin:0 4px 0 0">最近看过：</span>' + a.map(function (s) {
+    return '<span class="wl-chip" onclick="wlLookup(\\'' + s + '\\')">' + s.slice(2) + '</span>';
+  }).join('');
+}
+async function wlLookup(code){
+  var inp = document.getElementById('wl-code');
+  var msg = document.getElementById('wl-msg');
+  var out = document.getElementById('wl-result');
+  var sym = wlSym(code || inp.value);
+  if (!sym) { msg.textContent = '请输入 6 位代码，比如 600519'; return; }
+  msg.textContent = '正在查 ' + sym.slice(2) + ' …';
+  var r = await wlFetch(sym);
+  msg.textContent = '';
+  out.innerHTML = wlCard(r);
+  wlRecentPush(sym);
+}
+wlRecentRender();
 </script>
 </body></html>
 """
