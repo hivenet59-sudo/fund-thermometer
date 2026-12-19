@@ -945,6 +945,7 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, scre
   .wl-recent { margin-top:8px; display:flex; flex-wrap:wrap; gap:8px; }
   .wl-chip { font-size:16px; padding:6px 12px; border:1px solid #ccc; border-radius:20px; background:#f5f5f5; cursor:pointer; }
   .wl-clear { background:#ffebee; border-color:#e53935; color:#c62828; font-weight:700; }
+  .wl-x { margin-left:5px; color:#999; font-weight:400; font-size:18px; }
   .sec-h { font-size:20px; font-weight:700; margin:18px 0 10px; color:#1565c0; }
   .sec-sub { font-size:14px; font-weight:400; color:#888; margin-left:8px; }
   .note { font-size:16px; color:#777; }
@@ -1113,10 +1114,18 @@ function wlRecentRender(){
   var a = wlRecentGet();
   if (!a.length) { box.innerHTML = ''; return; }
   box.innerHTML = '<span class="hint" style="margin:0 4px 0 0">最近看过：</span>' + a.map(function (s) {
-    return '<span class="wl-chip" onclick="wlLookup(\\'' + s + '\\')">' + s.slice(2) + '</span>';
+    return '<span class="wl-chip" onclick="wlLookup(\\'' + s + '\\')">' + s.slice(2) +
+      '<span class="wl-x" onclick="event.stopPropagation();wlRecentRemove(\\'' + s + '\\')">×</span></span>';
   }).join('') + '<span class="wl-chip wl-clear" onclick="wlRecentClear()">清空记录</span>';
 }
+function wlRecentRemove(sym){
+  try {
+    localStorage.setItem('wl_recent', JSON.stringify(wlRecentGet().filter(function (s) { return s !== sym; })));
+  } catch (e) {}
+  wlRecentRender();
+}
 function wlRecentClear(){
+  if (!confirm('清空全部「最近看过」记录？')) return;
   try { localStorage.removeItem('wl_recent'); } catch (e) {}
   var out = document.getElementById('wl-result');
   if (out) out.innerHTML = '';
