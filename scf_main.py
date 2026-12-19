@@ -84,12 +84,28 @@ def main_handler(event, context):
         return {"ok": False, "log": log + ["异常：%r" % e]}
 
     # 3. 上传看板 + 快照
+    upload_ok = True
     try:
         with open(T.HTML_PATH, "rb") as f:
             cos_put("index.html", f.read(), "text/html; charset=utf-8")
         log.append("已上传 index.html")
     except Exception as e:
+        upload_ok = False
         log.append("上传看板失败：%r" % e)
+
+    # 上传失败时直接推微信告警，避免网站悄悄挂掉没人知道
+    if not upload_ok:
+        try:
+            T.push_wechat(
+                T.load_config(),
+                "⚠️ 网站更新失败\n"
+                "看板没能上传到腾讯云 COS，网站现在是旧数据或打不开。\n\n"
+                "常见原因：账户欠费、密钥失效、网络异常。\n"
+                "请到 https://console.cloud.tencent.com/expense 查看余额。\n\n"
+                "错误信息：%s" % str(log[-1])[:200],
+                "告警")
+        except Exception:
+            pass
 
     try:
         with open(T.HISTORY_PATH, "rb") as f:
