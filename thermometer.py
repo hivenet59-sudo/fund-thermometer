@@ -681,13 +681,65 @@ def build_resonance(cfg, screened, max_check=30):
     return rows
 
 
-def build_resonance_html(res_rows):
-    if not res_rows:
-        return ('<p class="hint">还没有可算的股票（今日筛选无结果）。</p>'
-                '<p class="hint">四维共振 = 趋势(均线多头) + 量能(放量) + 动量(MACD金叉) + 强弱(RSI≥50) 四个维度同时走强。</p>')
+def _code_to_symbol(code):
+    c = str(code).strip().lower()
+    if c.startswith(("sh", "sz", "bj")):
+        return c
+    if c.startswith("6"):
+        return "sh" + c
+    if c.startswith(("0", "3")):
+        return "sz" + c
+    return "bj" + c
+
+
+def fetch_quote_brief(symbol):
+    """腾讯行情：名称、现价、涨跌幅"""
+    r = requests.get("https://qt.gtimg.cn/q=%s" % symbol, headers=HEADERS, timeout=15)
+    r.encoding = "gbk"
+    parts = r.text.split("~")
+    if len(parts) < 33:
+        return {}
+    try:
+        return {"name": parts[1], "price": float(parts[3]), "zdf": float(parts[32])}
+    except (ValueError, IndexError):
+        return {}
+
+
+def build_watch_rows(cfg):
+    """自选股：与筛选结果同一套四维共振标准"""
+    rows = []
+    for w in (cfg.get("watchlist") or []):
+        code = str(w.get("code") or "").strip()
+        if not code:
+            continue
+        sym = _code_to_symbol(code)
+        name = w.get("name") or ""
+        q = {}
+        try:
+            q = fetch_quote_brief(sym)
+        except Exception:
+            q = {}
+        if not name:
+            name = q.get("name") or sym[-6:]
+        try:
+            kl = fetch_stock_kline(sym)
+        except Exception as e:
+            rows.append({"name": name, "code": sym[-6:], "err": "%r" % e})
+            continue
+        res = _first_resonance([c for _, c, _ in kl], [v for _, _, v in kl])
+        if not res:
+            rows.append({"name": name, "code": sym[-6:], "err": "数据不足"})
+            continue
+        dims, cnt = res
+        rows.append({"name": name, "code": sym[-6:], "dims": dims, "cnt": cnt, "resonance": cnt == 4,
+                     "price": q.get("price") if q.get("price") is not None else kl[-1][1],
+                     "zdf": q.get("zdf", 0.0)})
+    return rows
+
+
+def _res_cards(rows):
     cards = []
-    n_res = sum(1 for r in res_rows if r.get("resonance"))
-    for r in res_rows:
+    for r in rows:
         if r.get("err"):
             cards.append('<div class="res-card gray"><div class="res-head"><b>%s</b> <span class="res-code">%s</span>'
                          '<span class="res-tag">数据不足</span></div></div>' % (r["name"], r["code"]))
@@ -706,13 +758,26 @@ def build_resonance_html(res_rows):
             % ("hit" if r["resonance"] else "", r["name"], r["code"], r["price"], r["zdf"], tag,
                "".join(chips),
                " · ".join("%s: %s" % (d["name"], d["val"]) for d in r["dims"])))
-    return ('<p class="hint">对今日「⑦ 选股筛选」的结果，逐个算四个维度：<b>趋势</b>（收盘价 &gt; MA5 &gt; MA10 &gt; MA20，且 MA20 向上）、'
-            '<b>量能</b>（今日成交量 &gt; 前5日均量×1.5）、<b>动量</b>（MACD 的 DIF &gt; DEA 且 DIF 在零轴上方）、<b>强弱</b>（RSI14 在 50~80 之间）。'
-            '四个都红 = 「四维共振」。</p>'
-            '<p class="hint">今日 <b>%d</b> 只里，四维共振 <b>%d</b> 只。</p>'
-            '<div class="res-list">%s</div>'
-            '<p class="hint">⚠️ 技术指标只能描述过去，不能预测未来。四维共振也不代表一定上涨，不构成买卖建议。</p>'
-            % (len(res_rows), n_res, "".join(cards)))
+    return "".join(cards)
+
+
+def build_resonance_html(watch_rows, res_rows):
+    desc = ('<p class="hint">四个维度：<b>趋势</b>（收盘价 &gt; MA5 &gt; MA10 &gt; MA20，且 MA20 向上）、'
+            '<b>量能</b>（今日成交量 &gt; 前5日均量×1.5）、<b>动量</b>（MACD 的 DIF &gt; DEA 且 DIF 在零轴上方）、'
+            '<b>强弱</b>（RSI14 在 50~80 之间）。四个都红 = 「四维共振」。</p>')
+    parts = [desc]
+    if watch_rows:
+        n_w = sum(1 for r in watch_rows if r.get("resonance"))
+        parts.append('<h2 class="sec-h">我的自选股 <span class="sec-sub">%d 只，四维共振 %d 只</span></h2>' % (len(watch_rows), n_w))
+        parts.append('<div class="res-list">%s</div>' % _res_cards(watch_rows))
+    else:
+        parts.append('<p class="hint">还没加自选股（在 config.json 的 watchlist 里加代码即可）。</p>')
+    if res_rows:
+        n_res = sum(1 for r in res_rows if r.get("resonance"))
+        parts.append('<h2 class="sec-h">今日筛选出的股票 <span class="sec-sub">%d 只，四维共振 %d 只</span></h2>' % (len(res_rows), n_res))
+        parts.append('<div class="res-list">%s</div>' % _res_cards(res_rows))
+    parts.append('<p class="hint">⚠️ 技术指标只能描述过去，不能预测未来。四维共振也不代表一定上涨，不构成买卖建议。</p>')
+    return "".join(parts)
 
 
 def build_history_html(hist):
@@ -865,6 +930,8 @@ def build_html(rows, ranked, cfg, closes_map, stocks, hist, today, weekday, scre
   .chip.red { background:#ffebee; color:#c62828; }
   .chip.green { background:#e8f5e9; color:#2e7d32; }
   .res-vals { margin-top:8px; font-size:13px; color:#888; line-height:1.6; }
+  .sec-h { font-size:20px; font-weight:700; margin:18px 0 10px; color:#1565c0; }
+  .sec-sub { font-size:14px; font-weight:400; color:#888; margin-left:8px; }
   .note { font-size:16px; color:#777; }
   .hint { font-size:14px; color:#999; margin:14px 0; }
   .stale { background:#fff3cd; border:2px solid #e0a800; color:#7a5c00; border-radius:12px;
@@ -1094,7 +1161,14 @@ def main():
         print("四维共振：%d 只里 %d 只全红" % (len(res_rows), sum(1 for r in res_rows if r.get("resonance"))))
     except Exception as e:
         print("四维共振计算失败：%r" % e)
-    resonance_html = build_resonance_html(res_rows)
+    # 自选股四维共振
+    watch_rows = []
+    try:
+        watch_rows = build_watch_rows(cfg)
+        print("自选股：%d 只，四维共振 %d 只" % (len(watch_rows), sum(1 for r in watch_rows if r.get("resonance"))))
+    except Exception as e:
+        print("自选股计算失败：%r" % e)
+    resonance_html = build_resonance_html(watch_rows, res_rows)
 
     # 以「数据日期」为准，而不是运行时刻（半夜跑会自动归到收盘那天）
     today = data_date
@@ -1113,7 +1187,7 @@ def main():
 
     with io.open(DATA_PATH, "w", encoding="utf-8") as f:
         json.dump({"date": today, "data_date": data_date, "rows": rows, "ranked": ranked,
-                   "screened": screened, "resonance": res_rows}, f, ensure_ascii=False, indent=2)
+                   "screened": screened, "resonance": res_rows, "watchlist": watch_rows}, f, ensure_ascii=False, indent=2)
     with io.open(HTML_PATH, "w", encoding="utf-8") as f:
         f.write(html)
 

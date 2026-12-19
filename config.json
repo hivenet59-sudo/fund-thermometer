@@ -32,5 +32,10 @@
     "min_hsl": 2,
     "max_hsl": 5,
     "max_price": 20
-  }
+  },
+  "watchlist": [
+    { "code": "600519", "name": "贵州茅台" },
+    { "code": "300750", "name": "宁德时代" },
+    { "code": "002594", "name": "比亚迪" }
+  ]
 }
