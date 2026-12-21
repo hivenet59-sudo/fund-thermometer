@@ -144,24 +144,31 @@ def main():
 
     wait_active(client)
 
-    # 3. 定时触发器（每天 18:20，SCF cron 7 段：秒 分 时 日 月 周 年）
-    trig = models.CreateTriggerRequest()
-    trig.from_json_string(json.dumps({
-        "FunctionName": FUNC,
-        "TriggerName": "daily-refresh",
-        "Type": "timer",
-        "TriggerDesc": "0 20 18 * * * *",
-    }))
-    wait_active(client)
-    try:
-        _retry(lambda: client.CreateTrigger(trig), "添加触发器")
-        print("已添加定时触发器：每天 18:20")
-    except TencentCloudSDKException as e:
-        msg = str(e)
-        if "exist" in msg.lower() or "已存在" in msg:
-            print("定时触发器已存在，跳过")
-        else:
-            print("触发器：%s" % e)
+    # 3. 定时触发器（SCF cron 7 段：秒 分 时 日 月 周 年）
+    # 蛋卷的估值数据有时晚上才更新，所以一天排三场：18:20、21:20、22:40
+    triggers = [
+        ("daily-refresh", "0 20 18 * * * *"),
+        ("daily-refresh-2120", "0 20 21 * * * *"),
+        ("daily-refresh-2240", "0 40 22 * * * *"),
+    ]
+    for tname, tcron in triggers:
+        trig = models.CreateTriggerRequest()
+        trig.from_json_string(json.dumps({
+            "FunctionName": FUNC,
+            "TriggerName": tname,
+            "Type": "timer",
+            "TriggerDesc": tcron,
+        }))
+        wait_active(client)
+        try:
+            _retry(lambda: client.CreateTrigger(trig), "添加触发器")
+            print("已添加定时触发器：%s (%s)" % (tname, tcron))
+        except TencentCloudSDKException as e:
+            msg = str(e)
+            if "exist" in msg.lower() or "已存在" in msg:
+                print("定时触发器已存在，跳过：%s" % tname)
+            else:
+                print("触发器 %s：%s" % (tname, e))
 
     # 4. 立刻跑一次验证
     wait_active(client)
