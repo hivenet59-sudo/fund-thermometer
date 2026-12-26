@@ -521,17 +521,31 @@ def _f(v):
         return None
 
 
-def screen_stocks(raw, cfg):
-    """按 config.json 的 screen 条件筛选：沪深、去ST、市值/涨幅/量比/换手/股价。"""
-    s = cfg.get("screen") or {}
+def get_screens(cfg):
+    """读取筛选条件：优先 screens（可多套），兼容旧的单个 screen。"""
+    scr = cfg.get("screens")
+    if scr:
+        return scr
+    if cfg.get("screen"):
+        return [cfg["screen"]]
+    return []
+
+
+def screen_stocks(raw, s):
+    """按一套筛选条件（s）筛选：沪深、去ST、可选去科创板/创业板、市值/涨幅/量比/换手/股价。"""
     out = []
     for it in raw:
         code = (it.get("code") or "").lower()
         name = it.get("name") or ""
         if not (code.startswith("sh") or code.startswith("sz")):
             continue  # 只要沪深两市，排除北交所
+        num = code[2:]
         if s.get("exclude_st", True) and ("ST" in name.upper() or "退" in name):
             continue
+        if s.get("exclude_kcb") and num.startswith(("688", "689")):
+            continue  # 科创板
+        if s.get("exclude_cyb") and num.startswith(("300", "301")):
+            continue  # 创业板
         zsz = _f(it.get("zsz"))       # 总市值（亿）
         ltsz = _f(it.get("ltsz"))     # 流通市值（亿）
         zdf = _f(it.get("zdf"))       # 涨跌幅 %
@@ -540,7 +554,11 @@ def screen_stocks(raw, cfg):
         zxj = _f(it.get("zxj"))       # 现价
         if None in (zsz, zdf, lb, hsl, zxj):
             continue
-        if not (s.get("min_market_cap", 30) <= zsz <= s.get("max_market_cap", 200)):
+        cap_min, cap_max = s.get("min_market_cap", 30), s.get("max_market_cap", 200)
+        if s.get("strict_cap"):
+            if not (cap_min < zsz < cap_max):
+                continue
+        elif not (cap_min <= zsz <= cap_max):
             continue
         if not (s.get("min_zdf", 3) <= zdf <= s.get("max_zdf", 5)):
             continue
@@ -548,10 +566,14 @@ def screen_stocks(raw, cfg):
             continue
         if not (s.get("min_hsl", 2) <= hsl <= s.get("max_hsl", 5)):
             continue
-        if zxj > s.get("max_price", 20):
+        max_price = s.get("max_price", 20)
+        if s.get("strict_price"):
+            if zxj >= max_price:
+                continue
+        elif zxj > max_price:
             continue
         out.append({
-            "code": code[2:], "prefix": code[:2], "name": name,
+            "code": num, "prefix": code[:2], "name": name,
             "price": round(zxj, 2), "zdf": round(zdf, 2),
             "lb": round(lb, 2), "hsl": round(hsl, 2),
             "zsz": round(zsz, 1), "ltsz": round(ltsz, 1) if ltsz else None,
@@ -563,20 +585,34 @@ def screen_stocks(raw, cfg):
     return out
 
 
-def build_screen_html(screened, cfg, err=None):
-    s = cfg.get("screen") or {}
-    cond = ("沪深两市（不含ST/退市）｜总市值 %s~%s亿｜涨幅 %s%%~%s%%｜量比 %s~%s｜换手 %s%%~%s%%｜股价 ≤%s元"
-            % (s.get("min_market_cap", 30), s.get("max_market_cap", 200),
-               s.get("min_zdf", 3), s.get("max_zdf", 5),
-               s.get("min_lb", 2), s.get("max_lb", 5),
-               s.get("min_hsl", 2), s.get("max_hsl", 5),
-               s.get("max_price", 20)))
-    if err:
-        return ('<p class="hint">筛选条件：%s</p>'
-                '<div class="card gray"><div class="note">今日行情拉取失败：%s</div></div>' % (cond, err))
-    if not screened:
-        return ('<p class="hint">筛选条件：%s</p>'
-                '<div class="card gray"><div class="note">今天没有符合条件的股票。</div></div>' % cond)
+def _criteria_text(s):
+    """把一套筛选条件写成一行大白话（显示在页面上）。"""
+    ex = "沪深两市"
+    exclusions = []
+    if s.get("exclude_st", True):
+        exclusions.append("ST/退市")
+    if s.get("exclude_kcb"):
+        exclusions.append("科创板")
+    if s.get("exclude_cyb"):
+        exclusions.append("创业板")
+    if exclusions:
+        ex += "（不含%s）" % "、".join(exclusions)
+    cap_min, cap_max = s.get("min_market_cap", 30), s.get("max_market_cap", 200)
+    if s.get("strict_cap"):
+        cap = "总市值 大于%s亿、小于%s亿" % (cap_min, cap_max)
+    else:
+        cap = "总市值 %s~%s亿" % (cap_min, cap_max)
+    zdf = "涨幅 %s%%~%s%%" % (s.get("min_zdf", 3), s.get("max_zdf", 5))
+    lb = "量比 %s~%s" % (s.get("min_lb", 2), s.get("max_lb", 5))
+    hsl = "换手 %s%%~%s%%" % (s.get("min_hsl", 2), s.get("max_hsl", 5))
+    if s.get("strict_price"):
+        price = "股价 小于%s元" % s.get("max_price", 20)
+    else:
+        price = "股价 ≤%s元" % s.get("max_price", 20)
+    return "｜".join([ex, cap, zdf, lb, hsl, price])
+
+
+def _screen_table(screened):
     rows = []
     for r in screened:
         pe = ("%.1f" % r["pe"]) if r.get("pe") else "-"
@@ -586,12 +622,30 @@ def build_screen_html(screened, cfg, err=None):
             '<td class="up">+%.2f%%</td><td>%.2f</td><td>%.2f%%</td>'
             '<td>%.1f</td><td>%s</td><td>%s</td></tr>'
             % (r["code"], r["name"], r["price"], r["zdf"], r["lb"], r["hsl"], r["zsz"], ltsz, pe))
-    return ('<p class="hint">筛选条件：%s</p>'
-            '<p class="hint">今日筛出 <b>%d</b> 只，按涨幅排序：</p>'
-            '<div class="screen-wrap"><table class="screen-table">'
+    return ('<div class="screen-wrap"><table class="screen-table">'
             '<tr><th>代码</th><th>名称</th><th>现价</th><th>涨幅</th><th>量比</th><th>换手</th>'
             '<th>总市值(亿)</th><th>流通市值(亿)</th><th>市盈率TTM</th></tr>%s</table></div>'
-            % (cond, len(screened), "".join(rows)))
+            % "".join(rows))
+
+
+def build_screen_html(screen_results, err=None):
+    """screen_results: [{"name": "条件A", "criteria": {...}, "list": [...]}, ...]"""
+    if err:
+        return ('<div class="card gray"><div class="note">今日行情拉取失败：%s</div></div>' % err)
+    parts = []
+    for item in screen_results:
+        s = item.get("criteria") or {}
+        name = item.get("name") or ""
+        lst = item.get("list") or []
+        head = ("<h2 class=\"sec-h\">%s <span class=\"sec-sub\">今日筛出 %d 只</span></h2>"
+                % (name or "筛选结果", len(lst)))
+        cond = '<p class="hint">筛选条件：%s</p>' % _criteria_text(s)
+        if lst:
+            body = _screen_table(lst)
+        else:
+            body = '<div class="card gray"><div class="note">今天没有符合条件的股票。</div></div>'
+        parts.append(head + cond + body)
+    return "".join(parts)
 
 
 KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={sym},day,,,120,qfq"
@@ -761,7 +815,8 @@ def _res_cards(rows):
     return "".join(cards)
 
 
-def build_resonance_html(watch_rows, res_rows):
+def build_resonance_html(watch_rows, res_sections):
+    """res_sections: [{"name": "条件A", "rows": [...]}, ...]"""
     howto = ('<div class="guide-card">'
              '<h2>怎么看（只看，不用操作）</h2>'
              '<div class="guide-step">1. 每天收盘后打开这一页，往下看就行，<b>不用点任何按钮</b>。</div>'
@@ -779,10 +834,15 @@ def build_resonance_html(watch_rows, res_rows):
         parts.append('<div class="res-list">%s</div>' % _res_cards(watch_rows))
     else:
         parts.append('<p class="hint">自选股还没有内容（让家里人把你想看的股票代码加进去即可）。</p>')
-    if res_rows:
-        n_res = sum(1 for r in res_rows if r.get("resonance"))
-        parts.append('<h2 class="sec-h">今日筛选出的股票 <span class="sec-sub">%d 只，四维共振 %d 只</span></h2>' % (len(res_rows), n_res))
-        parts.append('<div class="res-list">%s</div>' % _res_cards(res_rows))
+    for sec in (res_sections or []):
+        rows = sec.get("rows") or []
+        if not rows:
+            continue
+        n_res = sum(1 for r in rows if r.get("resonance"))
+        nm = sec.get("name") or ""
+        title = "今日筛选出的股票" + ("（%s）" % nm if nm else "")
+        parts.append('<h2 class="sec-h">%s <span class="sec-sub">%d 只，四维共振 %d 只</span></h2>' % (title, len(rows), n_res))
+        parts.append('<div class="res-list">%s</div>' % _res_cards(rows))
     parts.append('<p class="hint">⚠️ 技术指标只能描述过去，不能预测未来。四维共振也不代表一定上涨，不构成买卖建议。</p>')
     return "".join(parts)
 
@@ -1289,26 +1349,32 @@ def main():
             stock_closes[sym] = []
     stocks = build_stock_rows(cfg, stock_closes)
 
-    # 选股筛选：沪深涨幅榜 + 条件过滤（失败不影响主看板）
-    screened = []
+    # 选股筛选：沪深涨幅榜 + 多套条件（失败不影响主看板）
+    screens = get_screens(cfg)
+    screen_results = []
     screen_err = None
     try:
-        sc = cfg.get("screen") or {}
-        raw = fetch_market_rank(stop_below=sc.get("min_zdf", 3))
-        screened = screen_stocks(raw, cfg)
-        print("选股筛选：抓取 %d 只，命中 %d 只" % (len(raw), len(screened)))
+        min_zdf = min([float(sc.get("min_zdf", 3)) for sc in screens] or [3])
+        raw = fetch_market_rank(stop_below=min_zdf)
+        for sc in screens:
+            lst = screen_stocks(raw, sc)
+            screen_results.append({"name": sc.get("name") or "", "criteria": sc, "list": lst})
+            print("选股筛选[%s]：抓取 %d 只，命中 %d 只" % (sc.get("name") or "", len(raw), len(lst)))
     except Exception as e:
         screen_err = "%r" % e
         print("选股筛选失败：%r" % e)
-    screen_html = build_screen_html(screened, cfg, screen_err)
+    screen_html = build_screen_html(screen_results, screen_err)
 
-    # 四维共振：对今日筛出的股票算技术面四维
-    res_rows = []
-    try:
-        res_rows = build_resonance(cfg, screened)
-        print("四维共振：%d 只里 %d 只全红" % (len(res_rows), sum(1 for r in res_rows if r.get("resonance"))))
-    except Exception as e:
-        print("四维共振计算失败：%r" % e)
+    # 四维共振：对每套筛选结果算技术面四维
+    res_sections = []
+    for item in screen_results:
+        try:
+            rr = build_resonance(cfg, item["list"])
+            res_sections.append({"name": item["name"], "rows": rr})
+            print("四维共振[%s]：%d 只里 %d 只全红" % (item["name"], len(rr), sum(1 for r in rr if r.get("resonance"))))
+        except Exception as e:
+            print("四维共振[%s]计算失败：%r" % (item["name"], e))
+    res_rows = res_sections[0]["rows"] if res_sections else []
     # 自选股四维共振
     watch_rows = []
     try:
@@ -1316,7 +1382,7 @@ def main():
         print("自选股：%d 只，四维共振 %d 只" % (len(watch_rows), sum(1 for r in watch_rows if r.get("resonance"))))
     except Exception as e:
         print("自选股计算失败：%r" % e)
-    resonance_html = build_resonance_html(watch_rows, res_rows)
+    resonance_html = build_resonance_html(watch_rows, res_sections)
 
     # 以「数据日期」为准，而不是运行时刻（半夜跑会自动归到收盘那天）
     today = data_date
@@ -1335,7 +1401,9 @@ def main():
 
     with io.open(DATA_PATH, "w", encoding="utf-8") as f:
         json.dump({"date": today, "data_date": data_date, "rows": rows, "ranked": ranked,
-                   "screened": screened, "resonance": res_rows, "watchlist": watch_rows}, f, ensure_ascii=False, indent=2)
+                   "screened": screen_results[0]["list"] if screen_results else [],
+                   "screen_results": screen_results, "resonance": res_rows, "resonance_sections": res_sections,
+                   "watchlist": watch_rows}, f, ensure_ascii=False, indent=2)
     with io.open(HTML_PATH, "w", encoding="utf-8") as f:
         f.write(html)
 

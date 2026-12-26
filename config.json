@@ -21,18 +21,38 @@
     "channel": "pushplus",
     "token": ""
   },
-  "screen": {
-    "exclude_st": true,
-    "min_market_cap": 30,
-    "max_market_cap": 200,
-    "min_zdf": 3,
-    "max_zdf": 5,
-    "min_lb": 2,
-    "max_lb": 5,
-    "min_hsl": 2,
-    "max_hsl": 5,
-    "max_price": 20
-  },
+  "screens": [
+    {
+      "name": "条件A",
+      "exclude_st": true,
+      "min_market_cap": 30,
+      "max_market_cap": 200,
+      "min_zdf": 3,
+      "max_zdf": 5,
+      "min_lb": 2,
+      "max_lb": 5,
+      "min_hsl": 2,
+      "max_hsl": 5,
+      "max_price": 20
+    },
+    {
+      "name": "条件B",
+      "exclude_st": true,
+      "exclude_kcb": true,
+      "exclude_cyb": true,
+      "strict_cap": true,
+      "strict_price": true,
+      "min_market_cap": 20,
+      "max_market_cap": 200,
+      "min_zdf": 1.5,
+      "max_zdf": 4.5,
+      "min_lb": 2,
+      "max_lb": 4,
+      "min_hsl": 5,
+      "max_hsl": 10,
+      "max_price": 20
+    }
+  ],
   "watchlist": [
     { "code": "600519", "name": "贵州茅台" },
     { "code": "300750", "name": "宁德时代" },
