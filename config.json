@@ -1,21 +1,98 @@
 {
   "indices": [
-    { "code": "SH000300", "name": "沪深300",  "metric": "pe", "fund": "510300", "fund_name": "沪深300ETF",  "monthly": 1000 },
-    { "code": "SH000905", "name": "中证500",  "metric": "pe", "fund": "510500", "fund_name": "中证500ETF",  "monthly": 1000 },
-    { "code": "SH000015", "name": "上证红利", "metric": "pb", "fund": "510880", "fund_name": "红利ETF",     "monthly": 1000 },
-    { "code": "SH000852", "name": "中证1000", "metric": "pe", "fund": "512100", "fund_name": "中证1000ETF", "monthly": 1000 },
-    { "code": "GOLD", "name": "黄金", "metric": "price", "fund": "518880", "fund_name": "黄金ETF", "monthly": 500 },
-    { "code": "NDX", "name": "纳指100", "metric": "pe", "fund": "513100", "fund_name": "纳指ETF", "monthly": 1000 },
-    { "code": "SP500", "name": "标普500", "metric": "pe", "fund": "513500", "fund_name": "标普500ETF", "monthly": 1000 }
+    {
+      "code": "SH000300",
+      "name": "沪深300",
+      "metric": "pe",
+      "fund": "510300",
+      "fund_name": "沪深300ETF",
+      "monthly": 1000
+    },
+    {
+      "code": "SH000905",
+      "name": "中证500",
+      "metric": "pe",
+      "fund": "510500",
+      "fund_name": "中证500ETF",
+      "monthly": 1000
+    },
+    {
+      "code": "SH000015",
+      "name": "上证红利",
+      "metric": "pb",
+      "fund": "510880",
+      "fund_name": "红利ETF",
+      "monthly": 1000
+    },
+    {
+      "code": "SH000852",
+      "name": "中证1000",
+      "metric": "pe",
+      "fund": "512100",
+      "fund_name": "中证1000ETF",
+      "monthly": 1000
+    },
+    {
+      "code": "GOLD",
+      "name": "黄金",
+      "metric": "price",
+      "fund": "518880",
+      "fund_name": "黄金ETF",
+      "monthly": 500
+    },
+    {
+      "code": "NDX",
+      "name": "纳指100",
+      "metric": "pe",
+      "fund": "513100",
+      "fund_name": "纳指ETF",
+      "monthly": 1000
+    },
+    {
+      "code": "SP500",
+      "name": "标普500",
+      "metric": "pe",
+      "fund": "513500",
+      "fund_name": "标普500ETF",
+      "monthly": 1000
+    }
   ],
   "stocks": [
-    { "symbol": "usAAPL.OQ", "name": "苹果", "ticker": "AAPL" },
-    { "symbol": "usMSFT.OQ", "name": "微软", "ticker": "MSFT" },
-    { "symbol": "usNVDA.OQ", "name": "英伟达", "ticker": "NVDA" },
-    { "symbol": "usTSLA.OQ", "name": "特斯拉", "ticker": "TSLA" },
-    { "symbol": "usGOOGL.OQ", "name": "谷歌", "ticker": "GOOGL" },
-    { "symbol": "usAMZN.OQ", "name": "亚马逊", "ticker": "AMZN" },
-    { "symbol": "usMETA.OQ", "name": "Meta", "ticker": "META" }
+    {
+      "symbol": "usAAPL.OQ",
+      "name": "苹果",
+      "ticker": "AAPL"
+    },
+    {
+      "symbol": "usMSFT.OQ",
+      "name": "微软",
+      "ticker": "MSFT"
+    },
+    {
+      "symbol": "usNVDA.OQ",
+      "name": "英伟达",
+      "ticker": "NVDA"
+    },
+    {
+      "symbol": "usTSLA.OQ",
+      "name": "特斯拉",
+      "ticker": "TSLA"
+    },
+    {
+      "symbol": "usGOOGL.OQ",
+      "name": "谷歌",
+      "ticker": "GOOGL"
+    },
+    {
+      "symbol": "usAMZN.OQ",
+      "name": "亚马逊",
+      "ticker": "AMZN"
+    },
+    {
+      "symbol": "usMETA.OQ",
+      "name": "Meta",
+      "ticker": "META"
+    }
   ],
   "push": {
     "channel": "pushplus",
@@ -41,21 +118,29 @@
       "exclude_kcb": true,
       "exclude_cyb": true,
       "strict_cap": true,
-      "strict_price": true,
       "min_market_cap": 20,
       "max_market_cap": 200,
       "min_zdf": 1.5,
       "max_zdf": 4.5,
       "min_lb": 2,
-      "max_lb": 4,
+      "max_lb": 5,
       "min_hsl": 5,
       "max_hsl": 10,
       "max_price": 20
     }
   ],
   "watchlist": [
-    { "code": "600519", "name": "贵州茅台" },
-    { "code": "300750", "name": "宁德时代" },
-    { "code": "002594", "name": "比亚迪" }
+    {
+      "code": "600519",
+      "name": "贵州茅台"
+    },
+    {
+      "code": "300750",
+      "name": "宁德时代"
+    },
+    {
+      "code": "002594",
+      "name": "比亚迪"
+    }
   ]
 }
